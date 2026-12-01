@@ -4,7 +4,7 @@ import type { ColorMode } from "../config.ts";
 import { PART_NAMES, type PartName, type ThinkingLevel } from "../state/snapshot.ts";
 import type { Line, Seg } from "./text.ts";
 
-export type PanelRole = "session" | "context" | "usage" | "activity" | "git" | "workspace" | "tools";
+export type PanelRole = "session" | "context" | "usage" | "quota" | "activity" | "git" | "workspace" | "tools";
 export type Role =
   | PanelRole
   | `tint:${PanelRole}`
@@ -28,13 +28,14 @@ export type Role =
   | "mod"
   | "untracked";
 
-const PANELS: readonly PanelRole[] = ["session", "context", "usage", "activity", "git", "workspace", "tools"];
+const PANELS: readonly PanelRole[] = ["session", "context", "usage", "quota", "activity", "git", "workspace", "tools"];
 
 /** Theme tokens that give each panel its own hue (design §4.4; all distinct in catppuccin mocha). */
 const PANEL_TOKENS: Readonly<Record<PanelRole, ThemeColor>> = {
   session: "mdLink",
   context: "syntaxOperator",
   usage: "syntaxType",
+  quota: "mdCode",
   activity: "syntaxString",
   git: "syntaxNumber",
   workspace: "syntaxKeyword",
@@ -46,6 +47,7 @@ const VIVID_RGB: Readonly<Record<PanelRole, readonly [number, number, number]>> 
   session: [110, 168, 254],
   context: [125, 211, 252],
   usage: [234, 200, 110],
+  quota: [94, 234, 212],
   activity: [74, 222, 128],
   git: [255, 159, 67],
   workspace: [177, 140, 255],
@@ -62,6 +64,13 @@ const MIN_SATURATION = 0.25;
 /** Hues closer than this, in degrees, read as the same colour. */
 const MIN_HUE_GAP = 20;
 
+/**
+ * Eight panels, but no theme with eight distinct colourful tokens: quota takes its hue from the
+ * accent rotated by this much, so the other panels keep the theme's own colours (design §4.4).
+ */
+const QUOTA_HUE_SHIFT = 140;
+const TOKEN_PANELS = PANELS.filter((panel) => panel !== "quota");
+
 const hueGap = (first: number, second: number): number => {
   const gap = Math.abs(first - second) % 360;
   return Math.min(gap, 360 - gap);
@@ -77,11 +86,15 @@ const mean = (values: readonly number[], fallback: number): number =>
  * saturation and lightness instead, so the panels stay apart and suit the background.
  */
 function themePanelColors(colors: Theme["colors"]): Record<PanelRole, ThemeColor | Color> {
-  const channels = PANELS.map((panel) => colorToOkhsl(colors[PANEL_TOKENS[panel]]));
+  const channels = TOKEN_PANELS.map((panel) => colorToOkhsl(colors[PANEL_TOKENS[panel]]));
   const distinct = channels.every(
     (color, index) => color.s >= MIN_SATURATION && channels.slice(0, index).every((other) => hueGap(color.h, other.h) >= MIN_HUE_GAP),
   );
-  if (distinct) return { ...PANEL_TOKENS };
+  if (distinct) {
+    const accent = colorToOkhsl(colors.accent);
+    const quota = okhslColor((accent.h + QUOTA_HUE_SHIFT) % 360, Math.max(accent.s, 0.55), accent.l);
+    return { ...PANEL_TOKENS, quota };
+  }
   const colourful = channels.filter((color) => color.s >= MIN_SATURATION);
   const saturation = mean(colourful.map((color) => color.s), 0.6);
   const lightness = mean(colourful.map((color) => color.l), 0.65);

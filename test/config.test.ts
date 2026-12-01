@@ -20,6 +20,7 @@ test("unknown keys are reported, bad values keep their defaults, numbers are cla
     folded: ["git", "bogus", "git", "session"],
     contextBreakdown: "yes",
     git: { maxFiles: 99, pollSeconds: 0 },
+    quota: { refreshSeconds: 30, percent: "left" },
     colors: "neon",
     icons: "ascii",
     contextWarnPercent: 60,
@@ -28,10 +29,11 @@ test("unknown keys are reported, bad values keep their defaults, numbers are cla
   });
   assert.equal(config.width, "auto");
   assert.equal(config.minMainWidth, 48);
-  assert.deepEqual(config.panels, { usage: true, activity: true, git: false, tools: true, workspace: true });
+  assert.deepEqual(config.panels, { usage: true, quota: true, activity: true, git: false, tools: true, workspace: true });
   assert.deepEqual(config.folded, ["git", "session"]);
   assert.equal(config.contextBreakdown, true);
   assert.deepEqual(config.git, { maxFiles: 10, pollSeconds: 0 });
+  assert.deepEqual(config.quota, { refreshSeconds: 60, percent: "left" });
   assert.equal(config.colors, "theme");
   assert.equal(config.icons, "ascii");
   assert.equal(config.contextWarnPercent, 60);
@@ -88,4 +90,12 @@ test("changed settings are listed with dotted names", () => {
   config.contextBreakdown = false;
   config.git.maxFiles = 5;
   assert.deepEqual(changedSettings(config), ["width", "panels.git", "folded", "contextBreakdown", "git.maxFiles"]);
+});
+
+test("quota.percent accepts only used or left", () => {
+  assert.equal(parseConfig({ quota: { percent: "left" } }).config.quota.percent, "left");
+  assert.equal(parseConfig({ quota: { percent: "used" } }).config.quota.percent, "used");
+  const { config, warnings } = parseConfig({ quota: { percent: "percent" } });
+  assert.equal(config.quota.percent, "used", "the default when the value is not one of the two");
+  assert.ok(warnings.some((warning) => warning.includes("quota.percent")), warnings.join("; "));
 });

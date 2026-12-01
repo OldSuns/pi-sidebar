@@ -56,6 +56,49 @@ export interface GitInfo {
   removed: number;
 }
 
+export type QuotaProviderId = "claude" | "codex" | "gemini" | "copilot" | "opencode";
+
+/** One quota window as the provider reports it: percent used, and when it resets. */
+export interface QuotaWindow {
+  /** Window name the provider uses: `5h`, `7d`, `pro`. */
+  readonly label: string;
+  /** Percent already used, 0-100. */
+  readonly usedPercent: number;
+  /** Epoch ms of the reset, when the provider reports one. */
+  readonly resetsAt?: number;
+}
+
+/** Organization spend over the last 30 days, for a vendor that reports cost to a key (D-17). */
+export interface QuotaSpend {
+  readonly amount: number;
+  readonly currency: string;
+}
+
+export type QuotaProviderState =
+  | {
+      readonly id: QuotaProviderId;
+      readonly label: string;
+      readonly kind: "ok";
+      readonly plan?: string;
+      readonly windows: readonly QuotaWindow[];
+      /** `key`: filled from a key the user supplied because no CLI login covers it (SEC-5). */
+      readonly via?: "key";
+      /** Why the number is missing, when the cause is known (D-17). */
+      readonly note?: string;
+      /** Organization spend, for a key that may read it (D-17). */
+      readonly spend?: QuotaSpend;
+      /** Money left on the account, for OpenCode's console login (D-18). */
+      readonly balance?: QuotaSpend;
+    }
+  | { readonly id: QuotaProviderId; readonly label: string; readonly kind: "missing" | "expired" }
+  | { readonly id: QuotaProviderId; readonly label: string; readonly kind: "error"; readonly message: string };
+
+/** One refresh of every known provider. Tokens never reach this type (SEC-3a). */
+export type QuotaState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ok"; readonly at: number; readonly providers: readonly QuotaProviderState[] }
+  | { readonly kind: "error"; readonly message: string };
+
 export type GitState =
   | { kind: "off" }
   | { kind: "loading" }
@@ -147,6 +190,8 @@ export interface SidebarSnapshot {
     queued: boolean;
   };
   git: GitState;
+  /** Subscription quota; only refreshed while the panel is visible (SEC-3a). */
+  quota: QuotaState;
   tools?: ToolsInfo;
   workspace: {
     cwd: string;
@@ -167,6 +212,7 @@ export function emptySnapshot(now: number): SidebarSnapshot {
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
     activity: { running: [], recent: [], samples: { ttft: [], tps: [] }, counts: { ok: 0, failed: 0, cancelled: 0 }, queued: false },
     git: { kind: "loading" },
+    quota: { kind: "loading" },
     workspace: { cwd: "", storage: "in-memory" },
   };
 }

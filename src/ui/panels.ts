@@ -10,11 +10,14 @@ import {
   type GitInfo,
   PART_NAMES,
   type PartName,
+  type QuotaProviderId,
+  type QuotaProviderState,
+  type QuotaWindow,
   type SidebarSnapshot,
   type ToolCounts,
   type ToolRun,
 } from "../state/snapshot.ts";
-import { formatAge, formatClock, formatCost, formatDuration, formatPercent, formatTokens } from "./format.ts";
+import { formatAge, formatClock, formatCost, formatDuration, formatPercent, formatSpend, formatTokens } from "./format.ts";
 import type { Glyphs } from "./glyphs.ts";
 import type { PanelRole, Role } from "./palette.ts";
 import { type Row, row, type ToggleKey, toggleAction } from "./rows.ts";
@@ -23,6 +26,16 @@ import { bar, elideEnd, elideStart, type Line, lineWidth, lr, type Seg, seg } fr
 /** compact = the 28-column sidebar, normal = the 36-column one (design §5.2). */
 export type Tier = "compact" | "normal";
 
+/** Cells a quota bar may use: wide enough to read, never so wide the percent does not fit (D-19). */
+const MAX_QUOTA_BAR = 12;
+const MIN_QUOTA_BAR = 5;
+/** A window row: two columns of indent, a three-column label so `5H`, `7D` and `30D` align, one space after it. */
+const INDENT = 2;
+const LABEL_W = 3;
+const LABEL_GAP = 1;
+/** The space between the bar and the percentage. */
+const VALUE_GAP = 1;
+
 /** Settings and open sections the panels draw with. */
 export interface PanelView {
   readonly g: Glyphs;
@@ -30,6 +43,8 @@ export interface PanelView {
   readonly dangerPercent: number;
   readonly recentTools: number;
   readonly maxFiles: number;
+  /** `used` prints the consumed share, `left` prints the remainder (D-19). */
+  readonly quotaPercent: "used" | "left";
   readonly expanded: Readonly<Record<ToggleKey, boolean>>;
 }
 
@@ -67,6 +82,8 @@ export function buildPanel(name: PanelName, snapshot: SidebarSnapshot, view: Pan
       return contextPanel(snapshot, view, tier, width);
     case "usage":
       return usagePanel(snapshot, view, tier, width);
+    case "quota":
+      return quotaPanel(snapshot, view, tier, width);
     case "activity":
       return activityPanel(snapshot, view, tier, width);
     case "git":
@@ -279,6 +296,165 @@ function usagePanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, widt
       row(lr([seg("Cost", "label")], cost, width, g.ellipsis)),
     ],
   };
+}
+
+// ---- QUOTA ----
+
+/**
+ * One line per provider: name and windows on the left, plan and the soonest reset on the right.
+ * Compact keeps the first window only; a provider with no auth file says so instead of guessing
+ * (SEC-3a: this row is drawn from numbers, never from a token).
+ */
+function quotaPanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, width: number): Panel {
+  const { quota } = snapshot;
+  const { g } = view;
+  const note = (text: string, summary: string, role: Role = "faint"): Panel => ({
+    role: "quota",
+    title: "QUOTA",
+    summary,
+    rows: [row([seg(text, role)])],
+  });
+  if (quota.kind === "loading") return note(`${g.ellipsis} reading providers`, "…");
+  if (quota.kind === "error") return note(`${g.error} ${quota.message}`, "error", "err");
+  const signedIn = quota.providers.filter((provider) => provider.kind === "ok").length;
+  const summary = `${signedIn}/${quota.providers.length}`;
+  if (signedIn === 0) return note(`${g.none} no provider auth found`, summary);
+  // One bar width and one reset spelling for the panel, so rows of different providers line up (D-19).
+  const measured = quota.providers.flatMap((provider) =>
+    provider.kind === "ok" && provider.windows.length > 0 ? [{ id: provider.id, metrics: windowMetrics(provider.windows, view, width) }] : [],
+  );
+  const mode = resetMode(measured.map((entry) => entry.metrics));
+  let cells = MAX_QUOTA_BAR;
+  for (const { metrics } of measured) cells = Math.min(cells, Math.max(MIN_QUOTA_BAR, roomFor(metrics, resetWidth(metrics, mode))));
+  const plans = new Map(measured.map((entry) => [entry.id, { metrics: entry.metrics, mode }]));
+  const rows: Row[] = [];
+  for (const provider of quota.providers) {
+    if (provider.kind === "missing") continue;
+    // One blank row between providers, never before the first (D-19).
+    if (rows.length > 0) rows.push(row([]));
+    rows.push(...providerBlock(provider, view, tier, width, plans.get(provider.id), cells));
+  }
+  return { role: "quota", title: "QUOTA", summary, rows };
+}
+
+/** `full` keeps `3d23h`, `short` trims it to `3d`, `none` drops the column so the bar keeps its cells. */
+type ResetMode = "full" | "short" | "none";
+
+function resetWidth(metrics: WindowMetrics, mode: ResetMode): number {
+  return mode === "full" ? metrics.resetW : mode === "short" ? metrics.shortW : 0;
+}
+
+/** The most precise spelling of the reset time that still leaves every bar MIN_QUOTA_BAR cells. */
+function resetMode(metrics: readonly WindowMetrics[]): ResetMode {
+  const fits = (mode: ResetMode): boolean => metrics.every((entry) => roomFor(entry, resetWidth(entry, mode)) >= MIN_QUOTA_BAR);
+  if (fits("full")) return "full";
+  if (fits("short")) return "short";
+  return "none";
+}
+
+/** A provider's heading, then one row per window: `5H ▊▊▊┊ 62% used 2h`, or its money (D-19). */
+function providerBlock(
+  provider: QuotaProviderState,
+  view: PanelView,
+  tier: Tier,
+  width: number,
+  plan: { readonly metrics: WindowMetrics; readonly mode: ResetMode } | undefined,
+  cells: number,
+): Row[] {
+  const { g } = view;
+  const ok = provider.kind === "ok";
+  const mark = ok ? seg(`${g.ok} `, "ok") : seg(`${g.error} `, provider.kind === "expired" ? "warn" : "faint");
+  const name = seg(provider.label, ok ? "quota" : "faint", ok);
+  if (!ok) {
+    const why = provider.kind === "expired" ? "sign in again" : "not signed in";
+    return [row(lr([mark, name], [seg(why, provider.kind === "expired" ? "warn" : "faint")], width, g.ellipsis))];
+  }
+  const rows = [row(lr([mark, name], provider.plan === undefined ? [] : [seg(provider.plan, "faint")], width, g.ellipsis))];
+  if (provider.windows.length === 0) {
+    // A console login reports money left (D-18); a key may report organization spend (D-17).
+    const money = (text: string, suffix = ""): Row => row(lr([seg("  ", "faint"), seg(text, "value"), ...(suffix === "" ? [] : [seg(` ${g.dot} ${suffix}`, "faint")])], [], width, g.ellipsis));
+    if (provider.balance !== undefined) {
+      rows.push(money(`${formatSpend(provider.balance.amount, provider.balance.currency)} left`));
+    } else if (provider.spend !== undefined) {
+      rows.push(money(formatSpend(provider.spend.amount, provider.spend.currency), tier === "compact" ? "" : "30d"));
+    } else if (provider.via === "key") {
+      rows.push(money(provider.note ?? "no usage API"));
+    }
+    return rows;
+  }
+  if (plan !== undefined) {
+    provider.windows.forEach((window, index) => rows.push(windowRow(window, view, plan, cells, width, index)));
+  }
+  return rows;
+}
+
+/** What one provider's rows print, before the panel decides the bar width and the reset spelling. */
+interface WindowMetrics {
+  readonly rowWidth: number;
+  readonly textW: number;
+  readonly resetW: number;
+  readonly shortW: number;
+  readonly percents: readonly string[];
+  readonly resets: readonly (string | undefined)[];
+  readonly shortResets: readonly (string | undefined)[];
+}
+
+function windowMetrics(windows: readonly QuotaWindow[], view: PanelView, width: number): WindowMetrics {
+  const left = view.quotaPercent === "left";
+  const percents = windows.map((window) => `${Math.round(left ? 100 - window.usedPercent : window.usedPercent)}% ${left ? "left" : "used"}`);
+  const resets = windows.map((window) => (window.resetsAt === undefined || window.resetsAt <= Date.now() ? undefined : formatAge(window.resetsAt - Date.now())));
+  // `3d23h` becomes `3d`: the coarse unit is enough to know when the window turns over.
+  const shortResets = resets.map((text) => text?.replace(/^(\d+[dhms])\d.*$/, "$1"));
+  const textW = Math.max(...percents.map((text) => text.length));
+  return {
+    rowWidth: width,
+    textW,
+    resetW: Math.max(0, ...resets.map((text) => text?.length ?? 0)),
+    shortW: Math.max(0, ...shortResets.map((text) => text?.length ?? 0)),
+    percents,
+    resets,
+    shortResets,
+  };
+}
+
+/** Bar cells left on a row once its label, percentage and reset time are placed. */
+function roomFor(metrics: WindowMetrics, resetW: number): number {
+  return metrics.rowWidth - (INDENT + LABEL_W + LABEL_GAP + VALUE_GAP + metrics.textW + (resetW === 0 ? 0 : 1 + resetW));
+}
+
+function windowRow(
+  window: QuotaWindow,
+  view: PanelView,
+  plan: { readonly metrics: WindowMetrics; readonly mode: ResetMode },
+  cells: number,
+  width: number,
+  index: number,
+): Row {
+  const { g } = view;
+  const left = view.quotaPercent === "left";
+  // The bar fills the share the label prints; the colour follows the share actually used (D-19).
+  const share = left ? 100 - window.usedPercent : window.usedPercent;
+  const role = quotaRole(window.usedPercent, view);
+  const resets = plan.mode === "full" ? plan.metrics.resets : plan.mode === "short" ? plan.metrics.shortResets : [];
+  const reset = resets[index];
+  return row(
+    lr(
+      [
+        seg(" ".repeat(INDENT), "faint"),
+        seg(`${window.label.toUpperCase().padStart(LABEL_W)}${" ".repeat(LABEL_GAP)}`, "faint"),
+        ...bar(share, undefined, cells, role, g.bar),
+        seg(`${" ".repeat(VALUE_GAP)}${plan.metrics.percents[index]}`, role),
+      ],
+      reset === undefined ? [] : [seg(reset, "faint")],
+      width,
+      g.ellipsis,
+    ),
+  );
+}
+
+function quotaRole(usedPercent: number, view: PanelView): Role {
+  if (usedPercent >= view.dangerPercent) return "err";
+  return usedPercent >= view.warnPercent ? "warn" : "value";
 }
 
 // ---- ACTIVITY ----

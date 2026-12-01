@@ -18,7 +18,7 @@ const TIERS: readonly { tier: Tier; column: number; inner: number }[] = [
   { tier: "compact", column: 26, inner: 26 },
   { tier: "normal", column: 35, inner: 31 },
 ];
-const PANELS: readonly PanelName[] = ["session", "context", "usage", "activity", "git", "tools", "workspace"];
+const PANELS: readonly PanelName[] = ["session", "context", "usage", "quota", "activity", "git", "tools", "workspace"];
 
 const rowText = (line: Row) => line.segs.map((part) => part.text).join("");
 
@@ -243,7 +243,7 @@ test("folded panels shrink to one line with a summary; a click on any title fold
   const titles = rows.filter((line) => line.action?.type === "fold").map((line) => line.action);
   assert.deepEqual(
     titles.map((action) => (action?.type === "fold" ? action.panel : "")),
-    ["session", "context", "usage", "activity", "git", "tools", "workspace"],
+    ["session", "context", "usage", "quota", "activity", "git", "tools", "workspace"],
   );
   contains(render(sampleSnapshot(), "compact", view), ["▸ GIT · main · 4 changed ─"]);
 });
@@ -283,7 +283,7 @@ test("ascii icons: every line is plain ASCII", () => {
 });
 
 test("panels turned off are left out; the pinned ones stay", () => {
-  const view = testView({ panels: { usage: false, activity: true, git: false, tools: false, workspace: true } });
+  const view = testView({ panels: { usage: false, quota: false, activity: true, git: false, tools: false, workspace: true } });
   const text = render(sampleSnapshot(), "normal", view);
   contains(text, ["SESSION", "CONTEXT", "ACTIVITY", "WORKSPACE"]);
   lacks(text, ["USAGE", "GIT", "TOOLS"]);

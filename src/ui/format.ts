@@ -44,3 +44,15 @@ export function formatClock(ms: number): string {
   const seconds = String(total % 60).padStart(2, "0");
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
 }
+
+/** Refresh interval as a command and a panel show it: 1m, 15m, 1h, 4h. */
+export function formatInterval(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${trimZero((seconds / 3600).toFixed(1))}h`;
+}
+
+/** Money in a quota row: `$4.12`, or `4.12 EUR` when the account is billed in something else. */
+export function formatSpend(amount: number, currency: string): string {
+  const value = amount.toFixed(2);
+  return currency === "USD" ? `$${value}` : `${value} ${currency}`;
+}

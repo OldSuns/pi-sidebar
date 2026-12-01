@@ -4,10 +4,13 @@ import type { WidthSetting } from "./layout/width.ts";
 import { errorText, isRecord } from "./util.ts";
 
 export type ColorMode = "theme" | "vivid" | "mono";
+/** `used` = the share consumed, `left` = the remainder (D-19). */
+export type QuotaPercent = "used" | "left";
+export const QUOTA_PERCENTS: readonly QuotaPercent[] = ["used", "left"];
 export type IconMode = "unicode" | "ascii";
-export type BodyPanel = "usage" | "activity" | "git" | "tools" | "workspace";
+export type BodyPanel = "usage" | "quota" | "activity" | "git" | "tools" | "workspace";
 /** The scrolling panels, in display order. */
-export const BODY_PANELS: readonly BodyPanel[] = ["usage", "activity", "git", "tools", "workspace"];
+export const BODY_PANELS: readonly BodyPanel[] = ["usage", "quota", "activity", "git", "tools", "workspace"];
 export type PanelName = "session" | "context" | BodyPanel;
 export const PANEL_NAMES: readonly PanelName[] = ["session", "context", ...BODY_PANELS];
 
@@ -22,6 +25,11 @@ export interface SidebarConfig {
   /** The estimated context breakdown under the CONTEXT bar. */
   contextBreakdown: boolean;
   git: { maxFiles: number; pollSeconds: number };
+  /**
+   * Subscription quota: how often the visible panel refreshes its providers (SEC-3a, PERF-4), and
+   * whether a window prints the consumed share or what is left of it (D-19).
+   */
+  quota: { refreshSeconds: number; percent: QuotaPercent };
   colors: ColorMode;
   icons: IconMode;
   contextWarnPercent: number;
@@ -35,10 +43,11 @@ export function defaultConfig(): SidebarConfig {
     enabled: true,
     width: "auto",
     minMainWidth: 64,
-    panels: { usage: true, activity: true, git: true, tools: true, workspace: true },
+    panels: { usage: true, quota: true, activity: true, git: true, tools: true, workspace: true },
     folded: [],
     contextBreakdown: true,
     git: { maxFiles: 3, pollSeconds: 15 },
+    quota: { refreshSeconds: 900, percent: "used" },
     colors: "theme",
     icons: "unicode",
     contextWarnPercent: 70,
@@ -58,10 +67,14 @@ export const LIMITS = {
   minMainWidth: { min: 48, max: 160 },
   maxFiles: { min: 0, max: 10 },
   pollSeconds: { min: 5, max: 600 },
+  quotaSeconds: { min: 60, max: 14400 },
   percent: { min: 1, max: 100 },
   recentTools: { min: 0, max: 10 },
   renderThrottleMs: { min: 100, max: 1000 },
 } as const satisfies Record<string, Limit>;
+
+/** Steps `/sidebar quota interval` accepts, in seconds: 1m to 4h (CFG-2). */
+export const QUOTA_INTERVALS: readonly number[] = [60, 300, 900, 1800, 3600, 7200, 14_400];
 
 export function clamp(value: number, limit: Limit): number {
   return Math.min(limit.max, Math.max(limit.min, Math.round(value)));
@@ -102,6 +115,14 @@ export function parseConfig(raw: unknown): LoadedConfig {
     warnings.push("folded must be a list of panel names");
   }
   config.contextBreakdown = readBoolean(raw.contextBreakdown, "contextBreakdown", warnings) ?? config.contextBreakdown;
+  if (isRecord(raw.quota)) {
+    reportUnknown(raw.quota, config.quota, "quota.", warnings);
+    config.quota.refreshSeconds =
+      readNumber(raw.quota.refreshSeconds, "quota.refreshSeconds", LIMITS.quotaSeconds, warnings) ?? config.quota.refreshSeconds;
+    config.quota.percent = readChoice(raw.quota.percent, "quota.percent", QUOTA_PERCENTS, warnings) ?? config.quota.percent;
+  } else if (raw.quota !== undefined) {
+    warnings.push("quota must be an object");
+  }
   if (isRecord(raw.git)) {
     reportUnknown(raw.git, config.git, "git.", warnings);
     config.git.maxFiles = readNumber(raw.git.maxFiles, "git.maxFiles", LIMITS.maxFiles, warnings) ?? config.git.maxFiles;

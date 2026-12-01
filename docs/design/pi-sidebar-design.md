@@ -1,301 +1,316 @@
-# Pi Sidebar 设计文档
+# Pi Sidebar design document
 
-- 包：`@oldsuns/pi-sidebar` 1.0.4；宿主 Pi 1.4.0（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-tui`），只支持 fullscreen TUI。
-- 状态：功能完成，自动化检查全部通过；剩余手工验证见 §7.2。更新于 2026-10-29。
-- 证据：`PKG` = `<pi 安装目录>/node_modules/@earendil-works/pi-coding-agent/`，`TUI` = 同目录下的 `@earendil-works/pi-tui/`。**推断** = 读源码得出、没有运行验证。
+- Package: `@oldsuns/pi-sidebar` 1.0.4; host Pi 1.4.0 (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`), fullscreen TUI only.
+- Status: feature complete, every automated check passes; what remains is manual verification (§7.2). Updated 2026-10-29.
+- Evidence: `PKG` = `<pi install dir>/node_modules/@earendil-works/pi-coding-agent/`, `TUI` = `@earendil-works/pi-tui/` in the same directory. **Inferred** = read from source, not confirmed by running.
 
-## 0. 摘要
+## 0. Summary
 
-1. **做什么**：fullscreen 模式下，在 Pi 主界面右侧放一个常驻侧栏，显示会话、上下文占用与成分、token 与费用、运行活动、git 状态和工具。
-2. **硬约束：主窗口行为不变。** 唯一的变化是可用宽度少了侧栏的列数。不替换或装饰编辑器、footer、header；不修补滚动、搜索、选区、复制、鼠标路由；不弹浮层；不注册快捷键；不抢键盘焦点；不写会话。`npm run rules` 在 CI 中拦截违反规则的调用。
-3. **怎么做**：把 Pi 的 fullscreen 布局根原样放进 `HStack` 左格，右边放 36 和 28 两个侧栏格，每帧只让一个可见，再交给 `setLayoutRoot()`。
-4. **面板与操作**：固定区 SESSION、CONTEXT，滚动区 USAGE、ACTIVITY、GIT、TOOLS、WORKSPACE；每面板一种颜色。全部设置走 `/sidebar`，点标题折叠、点列表行展开。
-5. **代价**：读布局根要访问私有字段 `layoutRoot`（上游请求 #9238 以 NOT_PLANNED 关闭），Pi 挂载和切换模式时还会重设它。对策见 §3.2，CI 每次运行都带上最新 Pi。
+1. **What it does**: in fullscreen mode it puts a permanent sidebar to the right of Pi's main window, showing the session, context usage and its breakdown, tokens and cost, run activity, git state and tools.
+2. **Hard constraint: the main window behaves exactly as before.** The only change is that the usable width drops by the sidebar's columns. Do not replace or decorate the editor, footer or header; do not patch scrolling, search, selection, copy or mouse routing; open no overlays; register no shortcuts; never take keyboard focus; never write to the session. `npm run rules` rejects calls that break these rules in CI.
+3. **How**: Pi's fullscreen layout root goes unchanged into the left cell of an `HStack`; the right cells are two sidebar frames, 36 and 28 columns, only one visible per frame, handed back through `setLayoutRoot()`.
+4. **Panels and interaction**: pinned SESSION and CONTEXT; scrollable USAGE, ACTIVITY, GIT, TOOLS and WORKSPACE; one colour per panel. Every setting goes through `/sidebar`; clicking a title folds it, clicking a list row expands it.
+5. **Cost**: reading the layout root needs the private field `layoutRoot` (upstream request #9238 was closed as NOT_PLANNED), and Pi resets it when it mounts and when the mode changes. Mitigation in §3.2; CI runs against the latest Pi on every run.
 
-## 1. 目标
+## 1. Goals
 
-| # | 目标 | 衡量方式 |
+| # | Goal | How it is measured |
 |---|---|---|
-| G0 | **主窗口行为不变**（最高优先级） | 除可用宽度外，对话区、编辑器、footer、header、按键、滚动、搜索、选区、浮层都与未安装时一致；关闭后连宽度也一致 |
-| G1 | 常驻右侧栏，按剩余宽度完整排版 | 28、36 两档自动选择，太窄隐藏，宽度变化时不来回跳 |
-| G2 | 会话与上下文状态一眼可见 | SESSION、CONTEXT 固定在顶部 |
-| G3 | 彩色、跟随主题，无彩色时仍可读 | 每面板一色；`mono` 与 `NO_COLOR` 下靠符号区分 |
-| G4 | 设置全部用斜杠命令，常用展开折叠可用鼠标 | 每项设置都有子命令；点击不抢焦点 |
-| G5 | 不拖慢 Pi、与其他扩展共存、结构变化时安全退化 | 重绘节流与增量扫描（§4.10）；只占一个 0 行 widget；失败即停用 |
-| G6 | 质量可持续 | CI 在三个系统上跑类型检查、测试、规则、包、文档检查，并覆盖最新 Pi |
+| G0 | **The main window behaves as before** (highest priority) | Apart from the usable width, the transcript, editor, footer, header, keys, scrolling, search, selection and overlays match a Pi without the plugin; after closing, even the width matches |
+| G1 | A permanent right sidebar that lays out fully in the remaining width | 28 and 36 chosen automatically, hidden when too narrow, no flapping when the width changes |
+| G2 | Session and context state visible at a glance | SESSION and CONTEXT pinned at the top |
+| G3 | Colourful, following the theme, still readable without colour | One colour per panel; under `mono` and `NO_COLOR`, glyphs do the distinguishing |
+| G4 | Every setting behind a slash command; expanding and folding by mouse | Each setting has a subcommand; clicks never take focus |
+| G5 | Does not slow Pi down, coexists with other extensions, degrades safely when structures change | Render throttling and incremental scans (§4.10); one zero-line widget; on failure it stops |
+| G6 | Quality that lasts | CI runs typecheck, tests, rules, package and docs checks on three systems, including the latest Pi |
 
-非目标：改变主窗口行为的功能；快捷键；28、36 以外的宽度和拖动调宽；regular 模式的侧栏；切换或删除会话；修改会话与上下文（只读）；项目级配置。
+Non-goals: anything that changes the main window's behaviour; shortcuts; widths other than 28 and 36 and drag-to-resize; a sidebar in regular mode; switching or deleting sessions; modifying the session or context (read-only); project-level configuration.
 
-## 2. 平台事实
+## 2. Platform facts
 
-只列支撑设计的事实，其余直接看源码。
+Only the facts the design rests on; everything else is in the source.
 
-| # | 事实 | 依据 | 影响 |
+| # | Fact | Evidence | Consequence |
 |---|---|---|---|
-| F2–F3 | fullscreen 布局根是 `VStack([ScrollView(transcript, primary), dock])`；`setLayoutRoot()` 公开，`tui.mode` 只读公开，但布局根无 getter，`layoutRoot` 是 private；Pi 在挂载和切换模式时重设它 | `chat-viewport.js:1-27`；`TUI/dist/tui.d.ts:219,249-253`；`interactive-mode.js:587-594` | 原根原样放进 HStack；读它要私有访问且必须能降级 |
-| F5 | 扩展拿到的 `tui` 是稳定 Proxy，取出方法再改写回去会递归（推断） | `tui-renderer.js:36-66` | 禁止改写 `tui` 上的方法 |
-| F9 | 滚轮先给指针下的 ScrollView，有剩余或指针下没有就交给 primary | `tui-alt-screen.js:806-818` | 侧栏每格放在自己消化滚轮量的 ScrollView 里 |
-| F11 | 编辑器下方的 widget 容器不加空行 | `interactive-mode.js:1938-1951` | 0 行 HostProbe 放在这里，主窗口无变化 |
-| F14 | 退出时打印 transcript 不经过布局根 | `interactive-mode.js:596-603` | 退出输出不混入侧栏 |
-| F16 | footer 统计 token 和费用时遍历全部条目；命中率取最近一条 assistant | `components/footer.js:96-115` | 用同一口径，增量扫描 |
-| F26 | `context_with_system` 在全部 `context` 处理器之后运行，拿到含 `content`、`sections`、`toolsAdded` 的 system 消息；侧栏不返回结果，不改变后续处理器收到的消息 | `runner.js:1019-1055` | 能估算观察时的请求成分，无法确认后续处理器或代理会不会再改写 |
-| F27 | 鼠标按下派发给指针下最深组件的 `handleMouse`；接管按下后抬起收到 `click` 且不开始选区；只有 `focus: true` 移动焦点 | `tui-alt-screen.js:644-676,707-772` | 只接管可点击的行，从不请求焦点 |
-| F28 | `estimateTokens()` 从包入口导出：字符数 / 4 向上取整，图片按 4800；不认识的角色返回 0；工具参数未到时抛错 | `compaction.js:182-252` | 成分与 Pi 同一口径，异常时同规则兜底 |
-| F31 | `pi.exec` 以 `shell: false` 启动，只支持 `cwd`、`timeout`、`signal` | `exec.js:10-73` | git 加固只能靠命令行参数（SEC-1） |
-| F33–F34 | `buildSessionProjection().messages` 是压缩和上下文编辑后的当前分支；`getTree()` 返回副本；`turnIndex` 每次运行从 0 开始 | `session-manager.d.ts:131-154,321,340`；`agent-session.js:900-918` | 分支数 = 叶子数；显示的轮次 = `turnIndex + 1` |
-| F35 | `renderLayoutFrame` 只有从第 0 列开始、占满整行的盒子直接引用原行，其余逐行经 `compositeTuiLine` 合成并重新解析整行 | `layout.js:223-251` | 侧栏每行只用一个盒子（PERF-6） |
-| F36 | 内置 dark、light 主题里 `syntaxOperator` 是灰色，`syntaxKeyword` 与 `mdLink` 同色 | `dark.json`、`light.json` | `theme` 配色要能识别并改用自带色相（R-4） |
+| F2–F3 | The fullscreen layout root is `VStack([ScrollView(transcript, primary), dock])`; `setLayoutRoot()` is public, `tui.mode` is a public read-only field, but the root has no getter and `layoutRoot` is private; Pi resets it on mount and on mode switch | `chat-viewport.js:1-27`; `TUI/dist/tui.d.ts:219,249-253`; `interactive-mode.js:587-594` | The root goes unchanged into an HStack; reading it needs private access and must degrade |
+| F5 | The `tui` an extension receives is a stable Proxy; lifting a method out and reassigning it recurses (inferred) | `tui-renderer.js:36-66` | Never rewrite methods on `tui` |
+| F9 | The wheel goes first to the ScrollView under the pointer, then to primary if that one has nothing left to consume or there is none | `tui-alt-screen.js:806-818` | Each sidebar cell is a ScrollView that consumes the whole wheel delta itself |
+| F11 | The widget container below the editor adds no blank line | `interactive-mode.js:1938-1951` | The zero-line HostProbe lives here, so the main window is unchanged |
+| F14 | The transcript printed on exit does not go through the layout root | `interactive-mode.js:596-603` | Exit output never mixes with the sidebar |
+| F16 | The footer's token and cost totals walk every entry; the hit rate comes from the last assistant message | `components/footer.js:96-115` | Same accounting, scanned incrementally |
+| F26 | `context_with_system` runs after every `context` handler and receives the system message with `content`, `sections` and `toolsAdded`; the sidebar returns nothing, so later handlers see the same message | `runner.js:1019-1055` | The request composition can be estimated as observed, but later handlers or proxies may still rewrite it |
+| F27 | Mouse down goes to the deepest component's `handleMouse` under the pointer; taking the press means the release delivers `click` and no selection starts; only `focus: true` moves focus | `tui-alt-screen.js:644-676,707-772` | Only actionable rows take the press; focus is never requested |
+| F28 | `estimateTokens()` is exported from the package entry: characters / 4 rounded up, images as 4800; unknown roles return 0; it throws when tool arguments have not arrived | `compaction.js:182-252` | The breakdown uses Pi's own accounting and the same fallback when it throws |
+| F31 | `pi.exec` starts with `shell: false` and supports only `cwd`, `timeout` and `signal` | `exec.js:10-73` | git hardening has to go through command-line arguments (SEC-1) |
+| F33–F34 | `buildSessionProjection().messages` is the current branch after compaction and context edits; `getTree()` returns a copy; `turnIndex` starts at 0 for each run | `session-manager.d.ts:131-154,321,340`; `agent-session.js:900-918` | Branches = leaves; the turn shown = `turnIndex + 1` |
+| F35 | `renderLayoutFrame` reuses the original line only for boxes that start at column 0 and fill the row; every other line is composited through `compositeTuiLine` and re-parsed | `layout.js:223-251` | One box per sidebar line (PERF-6) |
+| F36 | In the built-in dark and light themes `syntaxOperator` is grey and `syntaxKeyword` shares its colour with `mdLink` | `dark.json`, `light.json` | `theme` colours must detect that and switch to their own hues (R-4) |
 
-## 3. 技术方案
+## 3. Approach
 
-### 3.1 方案对比
+### 3.1 Options considered
 
-| 方案 | 做法 | 问题 | 结论 |
+| Option | How | Problem | Verdict |
 |---|---|---|---|
-| A. 包裹布局根 | `setLayoutRoot(HStack([原根, 侧栏36, 侧栏28]))` | 主区只变窄；要读私有字段；模式切换后要重新包裹 | ✅ 采用 |
-| B. 非捕获浮层 | `tui.showOverlay(c, {nonCapturing: true, anchor: "right-center"})` | 遮挡主窗口右侧的长行和 footer；存在期间不能切换模式 | ❌ |
-| C. 终端合成 | 改写 `terminal.columns`，劫持渲染输出 | 滚动残影和复制污染；Proxy 下有递归风险 | ❌ |
-| D. 在 widget、footer 或 editor 内并排 | 占用 dock 槽位 | 改变主窗口的槽位；高度只有几行 | ❌ |
+| A. Wrap the layout root | `setLayoutRoot(HStack([root, sidebar36, sidebar28]))` | Only the main area narrows; needs private access; must re-wrap after a mode switch | ✅ chosen |
+| B. Non-capturing overlay | `tui.showOverlay(c, {nonCapturing: true, anchor: "right-center"})` | Covers long lines and the footer on the right; the mode cannot change while it exists | ❌ |
+| C. Terminal compositing | Rewrite `terminal.columns`, hijack the rendered output | Scroll smearing and polluted copy; recursion risk behind the Proxy | ❌ |
+| D. Side by side inside a widget, footer or editor | Take a dock slot | Changes the main window's slots; only a few rows tall | ❌ |
 
-### 3.2 选定方案：包裹布局根
+### 3.2 The chosen approach: wrap the layout root
 
 ```
 TuiAltScreen.layoutRoot
 └─ HStack
-   ├─ VStack（Pi 原根，原样保留）        basis 0 · grow 1 · shrink 1（不设 minSize）
-   ├─ SidebarFrame(normal)              basis 36 · visible = (pickWidth(vp) === 36)
-   └─ SidebarFrame(compact)             basis 28 · visible = (pickWidth(vp) === 28)
+   ├─ VStack (Pi's original root, unchanged)   basis 0 · grow 1 · shrink 1 (no minSize)
+   ├─ SidebarFrame(normal)                     basis 36 · visible = (pickWidth(vp) === 36)
+   └─ SidebarFrame(compact)                    basis 28 · visible = (pickWidth(vp) === 28)
       └─ VStack
-         ├─ SidebarScroll(PanelsView(header))   SESSION、CONTEXT，固定；只消化滚轮
-         ├─ SidebarScroll(PanelsView(body))     primary:false · 滚轮量全部自己消化
-         └─ SidebarScroll(EdgeFiller)           只在 28 宽：面板下方画到底的 "│ "
+         ├─ SidebarScroll(PanelsView(header))  SESSION and CONTEXT, pinned; consumes the wheel
+         ├─ SidebarScroll(PanelsView(body))    primary:false · consumes the whole wheel delta
+         └─ SidebarScroll(EdgeFiller)          at 28 only: "│ " drawn to the bottom
 ```
 
-每行开头的边（36 宽 1 列空白，28 宽 `│ `）画在行里，每行只由一个盒子绘制（F35、PERF-6）。宽度切换只靠两个 `visible` 回调；主区不设 `minSize`，侧栏隐藏时宽度与终端相同（MAIN-1）。
+The leading edge of each line (one blank column at 36, `│ ` at 28) is drawn inside the line, and each line is drawn by exactly one box (F35, PERF-6). Switching width is nothing but the two `visible` callbacks; the main area gets no `minSize`, so when the sidebar is hidden the width equals the terminal's (MAIN-1).
 
-- **取 `tui`**：在编辑器下方注册 key 为 `pi-sidebar:host` 的 0 行 widget（F11），工厂立即拿到稳定 Proxy `tui` 和主题；它每帧被渲染，顺便当布局根的看门狗。这是插件在主窗口里唯一的存在。
-- **挂载**：`sync()` 用 `queueMicrotask` 在渲染之外执行。`port.root()` 读 `tui.layoutRoot`（唯一私有访问），必须是 `VStack` 或 `HStack`，否则 fail closed；已是自己的包裹或被包在外面就跳过；残留包裹先取出原根。然后 `new HStack([{component: base, basis: 0, grow: 1, shrink: 1}, frame36, frame28])`，打 `Symbol.for("@oldsuns/pi-sidebar:owner")` 标记、存原根，再 `setLayoutRoot`。
-- **冲突与卸载**：原根换成别的对象才记一次，60 秒内超过 5 次进入 `failed` 主动退让（切换模式放回同一对象不计）。`layoutRoot` 仍是自己的包裹就放回原根，已被包住就让两格 `visible` 为 false。fullscreen → regular 进 `inactive` 不提示，退回时下一帧重新包裹；退出打印不经过布局根（F14）。
-- **宽度**：`auto` 时主区不窄于 `minMainWidth + 46`（默认 110）用 36，不窄于 `minMainWidth`（默认 64）用 28，否则隐藏；固定 28/36 只要求 `minMainWidth`，放不下就隐藏。比当前更宽的选择要求主区多留 4 列（滞回），选择是纯函数，同一宽度重复调用结果不变。
+- **Getting `tui`**: register a zero-line widget below the editor under the key `pi-sidebar:host` (F11). The factory receives the stable `tui` Proxy and the theme immediately; the widget renders every frame and doubles as the layout root's watchdog. This is the plugin's only presence in the main window.
+- **Mounting**: `sync()` runs outside rendering via `queueMicrotask`. `port.root()` reads `tui.layoutRoot` (the only private access) and it must be a `VStack` or `HStack`, otherwise fail closed; skip when it is already this plugin's wrapper or is wrapped by something else; a stale wrapper is unwrapped first. Then `new HStack([{component: base, basis: 0, grow: 1, shrink: 1}, frame36, frame28])`, tag it with `Symbol.for("@oldsuns/pi-sidebar:owner")`, keep the original root, and `setLayoutRoot`.
+- **Conflicts and unmounting**: a replaced original root is counted once; more than 5 times in 60 seconds enters `failed` and yields (a mode switch restoring the same object does not count). If `layoutRoot` is still this plugin's wrapper it is unwrapped; if it is wrapped by something else, both frames go `visible: false`. fullscreen → regular enters `inactive` without a word, and the next frame after returning re-wraps; the exit transcript does not go through the layout root (F14).
+- **Width**: with `auto`, 36 needs the main area to be at least `minMainWidth + 46` (default 110) and 28 at least `minMainWidth` (default 64), otherwise it hides; a fixed 28 or 36 needs only `minMainWidth` and hides when it does not fit. Stepping up to a wider choice needs 4 more columns (hysteresis). The choice is a pure function: the same width always yields the same answer.
 
-| 终端列数 | 侧栏 | 主区 | 样式 |
+| Terminal columns | Sidebar | Main area | Style |
 |---|---|---|---|
-| ≥ 146 | 36 | cols − 36（≥ 110） | 圆角框 |
-| 92–145 | 28 | cols − 28（64–117） | 标题线 |
-| ≤ 91 | 隐藏 | 全宽 | — |
+| ≥ 146 | 36 | cols − 36 (≥ 110) | rounded box |
+| 92–145 | 28 | cols − 28 (64–117) | title rule |
+| ≤ 91 | hidden | full width | — |
 
-从窄往宽时 96 列出现 28 列侧栏，150 列升到 36。36 列内容宽 31，28 列内容宽 26。终端不足 28 行时 SESSION 与 CONTEXT 合并成 3 行紧凑框，不足 12 行只显示它。
+Going from narrow to wide, the 28-column sidebar appears at 96 columns and steps up to 36 at 150. Content width is 31 at 36 and 26 at 28. Under 28 terminal rows, SESSION and CONTEXT merge into one 3-line compact box; under 12 rows only that box is drawn.
 
-- **侧栏内部**：`PanelsView` 渲染成行并缓存 `(快照版本, 宽度, 设置版本, 调色板)`；`EdgeFiller` 只在 28 宽填充到底；两者包在 `SidebarScroll`（覆写 `scrollBy` 总返回 0），滚轮不带动对话区（F9）。面板是纯函数 `(snapshot, view, tier, width) => Panel`，框线与标题线统一绘制。
-- **鼠标**：`PanelsView` 实现 `handleMouse`（F27），只在带动作的行接管左键按下，`clickCount === 1` 才执行，从不返回 `focus: true`；其余行照常选字。点击标题折叠或展开（保存 `folded`），点成分估算行（`Pre-provider` 或 `Local history`）展开明细（保存），点 `… N more`、`▸ names` 展开列表（只在本会话有效）。
+- **Inside the sidebar**: `PanelsView` renders into lines, cached on `(snapshot version, width, settings version, palette)`; `EdgeFiller` fills to the bottom at 28 only. Both sit in `SidebarScroll` (its `scrollBy` always returns 0), so the wheel never moves the transcript (F9). A panel is a pure function `(snapshot, view, tier, width) => Panel`, with box and title rules drawn uniformly.
+- **Mouse**: `PanelsView` implements `handleMouse` (F27) and takes the left press only on rows that carry an action, executes only when `clickCount === 1`, and never returns `focus: true`; other rows select text as usual. Clicking a title folds or unfolds it (saved in `folded`), clicking a breakdown estimate row (`Pre-provider` or `Local history`) expands the detail (saved), clicking `… N more` or `▸ names` expands the list (this session only).
 
-### 3.3 数据流
+### 3.3 Data flow
 
 ```
-Pi events ─► controller handlers（同步、各自 try/catch）─► store: version++
-git monitor / ticker ──────────────────────────────────► store
-       ▼ 节流后的 requestRender（运行中 ≥ 200ms，空闲时下一个 tick）
-PanelsView.render(width) ─► 读快照，(version, width, settings, palette) 命中缓存
-mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展开状态 ─► render
+Pi events ─► controller handlers (synchronous, each with its own try/catch) ─► store: version++
+git monitor / ticker ────────────────────────────────────────────────────────► store
+       ▼ throttled requestRender (≥ 200ms while running, next tick when idle)
+PanelsView.render(width) ─► read the snapshot, hit the (version, width, settings, palette) cache
+mouse click ─► handleMouse ─► controller.act(action) ─► settings / expanded state ─► render
 ```
 
-### 3.4 状态
+### 3.4 States
 
-| 状态 | 含义 | 进入 | 离开 |
+| State | Meaning | Entered by | Left by |
 |---|---|---|---|
-| `idle` | 已加载，还没拿到 `tui` | 工厂执行完毕 | HostProbe 注册 → `probing` |
-| `probing` | 等待挂载布局根 | HostProbe 已注册 | `sync()` 成功 → `mounted`；regular → `inactive` |
-| `mounted` | 已包裹；宽度 28 或 36，窄屏为 0 | 包裹成功 | `/sidebar off` → `disabled`；regular → `inactive` |
-| `inactive` | regular 模式，不显示也不提示 | `tui.mode === "regular"` | 切回 fullscreen → `mounted` |
-| `disabled` | 用户关闭，已还原原根 | `/sidebar off`、`enabled: false` | `/sidebar on` |
-| `failed` | 形状检查失败或冲突抖动，停用，主窗口原样 | HOST-1、HOST-5 | `/sidebar on` 重试，或 `/reload` |
+| `idle` | Loaded, `tui` not yet available | The factory returns | HostProbe registers → `probing` |
+| `probing` | Waiting to wrap the layout root | HostProbe registered | `sync()` succeeds → `mounted`; regular → `inactive` |
+| `mounted` | Wrapped; sidebar at 28 or 36, 0 on a narrow screen | A successful wrap | `/sidebar off` → `disabled`; regular → `inactive` |
+| `inactive` | Regular mode: nothing shown, nothing said | `tui.mode === "regular"` | Back to fullscreen → `mounted` |
+| `disabled` | Turned off by the user, original root restored | `/sidebar off`, `enabled: false` | `/sidebar on` |
+| `failed` | Shape check failed or conflicts flapped; disabled, main window untouched | HOST-1, HOST-5 | `/sidebar on` retries, or `/reload` |
 
-## 4. 插件设计规范
+## 4. Plugin rules
 
-代码评审时引用这些编号，§4.0 优先级最高。
+Code review cites these numbers; §4.0 has the highest priority.
 
-### 4.0 主窗口不变（最高优先级）
+### 4.0 The main window stays unchanged (highest priority)
 
-- **MAIN-1** 唯一允许的影响是侧栏可见时可用宽度减少 28 或 36 列；隐藏、关闭或卸载后恢复原样。
-- **MAIN-2** 不替换、不包装、不装饰主窗口组件：禁止 `setEditorComponent`、`setFooter`、`setHeader`、`setWorkingMessage`、`setWorkingIndicator`、`setWorkingVisible`、`setHiddenThinkingLabel`、`setToolsExpanded`、`setTheme`。
-- **MAIN-3** 不改变交互：不修补滚动、搜索、选区、复制、鼠标路由；不调用 `showOverlay`/`hideOverlay`，不弹对话框；不注册 `onTerminalInput` 或 `addInputListener`；侧栏永不获取键盘焦点。
-- **MAIN-4** 不在主窗口显示内容：不调用 `setStatus`、`setTitle`；`setWidget` 只用于 0 行 HostProbe；`notify` 只用于回显命令和停用提示。
-- **MAIN-5** 不注册快捷键。
-- **MAIN-6** 不写会话、不改上下文、不改工具集、不改模型，事件处理器都不返回结果；git 只执行只读命令。
-- **MAIN-7** 对布局根的改动只限于把原根放进 HStack 左格。
-- **MAIN-8** 不调用 `setTheme`，颜色只用在侧栏内部。`scripts/check-rules.mjs` 扫描 `src/`，拦截上述调用、原型改写、直接写终端，以及在 `host/layout-host.ts` 之外读取 `layoutRoot`。
+- **MAIN-1** The only allowed effect is that, while the sidebar is visible, the usable width drops by 28 or 36 columns; hiding, turning off or unmounting restores it.
+- **MAIN-2** Do not replace, wrap or decorate main-window components: `setEditorComponent`, `setFooter`, `setHeader`, `setWorkingMessage`, `setWorkingIndicator`, `setWorkingVisible`, `setHiddenThinkingLabel`, `setToolsExpanded` and `setTheme` are forbidden.
+- **MAIN-3** Do not change interaction: do not patch scrolling, search, selection, copy or mouse routing; do not call `showOverlay`/`hideOverlay`, open no dialogs; do not register `onTerminalInput` or `addInputListener`; the sidebar never takes keyboard focus.
+- **MAIN-4** Do not draw in the main window: no `setStatus`, no `setTitle`; `setWidget` only for the zero-line HostProbe; `notify` only to echo a command or explain why the sidebar stopped.
+- **MAIN-5** Register no shortcuts.
+- **MAIN-6** Do not write the session, change the context, the tool set or the model, and event handlers return nothing; git runs read-only commands only.
+- **MAIN-7** Changes to the layout root are limited to putting the original root in the HStack's left cell.
+- **MAIN-8** Do not call `setTheme`; colours stay inside the sidebar. `scripts/check-rules.mjs` scans `src/` and rejects those calls, prototype patching, direct terminal writes, and reading `layoutRoot` outside `host/layout-host.ts`.
 
-### 4.1 包与目录
+### 4.1 Package and layout
 
-- **PKG-1** `"type": "module"`、`"pi": { "extensions": ["./src/index.ts"] }`、`keywords` 含 `"pi-package"`；源码由 jiti 直接加载，不构建；`files` 只含 `src/` 和 README。
-- **PKG-2** 两个宿主包写进 `peerDependencies`，范围 `"*"`。
-- **PKG-3** 只 import `@earendil-works/*`。
-- **PKG-4** 没有运行时依赖和开发依赖：类型检查与测试用已安装 Pi 的包（`scripts/pi-root.mjs`），CI 从 npm 安装 Pi。
-- **PKG-5** README 写明前提、命令、设置文件、工作方式、git 安全说明和开发命令。
-- **PKG-6** 版本从 1.0.0 开始；许可是 MIT（`LICENSE`，`package.json` 同步）。
-- **PKG-7** 源码只用可擦除的 TypeScript 语法，Node 直接运行测试。
+- **PKG-1** `"type": "module"`, `"pi": { "extensions": ["./src/index.ts"] }`, `keywords` includes `"pi-package"`; jiti loads the source directly, nothing is built; `files` holds `src/`, `bin/` and the README.
+- **PKG-2** Both host packages go in `peerDependencies` with the range `"*"`.
+- **PKG-3** Import only `@earendil-works/*`.
+- **PKG-4** No runtime and no dev dependencies: typecheck and tests use the installed Pi's packages (`scripts/pi-root.mjs`), and CI installs Pi from npm.
+- **PKG-5** The README states the prerequisites, commands, settings file, how it works, the git safety notes and the development commands.
+- **PKG-6** Versioning starts at 1.0.0; the licence is MIT (`LICENSE`, matched by `package.json`).
+- **PKG-7** The source uses erasable TypeScript syntax only, so Node runs the tests directly.
+- **PKG-8** The CLI lives in `bin/pi-sidebar.ts` and not in `src/`: the §4.0 scan only constrains the extension itself. The CLI uses only Node's standard library and the pure functions in `src/quota/`, loads no TUI, and prints through `console.log`.
 
-安装：`pi install npm:@oldsuns/pi-sidebar`。README 的预览图使用 GitHub raw 绝对地址，让 npm 页面直接加载；`docs/` 不打包。npm 页面说明随新版本发布更新。
+Install: `pi install npm:@oldsuns/pi-sidebar`. The README's preview images use absolute GitHub raw URLs so the npm page loads them directly; `docs/` is not packaged. The npm page notes are updated with each release.
 
-### 4.2 生命周期
+### 4.2 Lifecycle
 
-- **LIFE-1** 工厂里只注册，不启动定时器、子进程或监听器，不读文件。
-- **LIFE-2** `session_start`：先停掉上一次的一切；非 tui 直接返回；读配置、全量建立快照、创建 git 监视、注册 HostProbe。
-- **LIFE-3** `session_shutdown`：幂等地卸载布局、停 git（中止进程）、停时钟、取消待发重绘、丢弃 ui 和主题引用、移除 HostProbe。
-- **LIFE-4** 不在闭包里保存 `ctx`。
-- **LIFE-5** 时钟只在侧栏可见时运行：运行中或压缩中每秒一次，空闲时每 30 秒一次。
+- **LIFE-1** The factory only registers: it starts no timer, no subprocess, no listener, and reads no file.
+- **LIFE-2** `session_start`: stop everything from the previous run first; return immediately outside the TUI; read the config, build the full snapshot, create the git monitor, register the HostProbe.
+- **LIFE-3** `session_shutdown`: idempotently unwrap the layout, stop git (aborting the process), stop the clock, cancel pending renders, drop the `ui` and theme references, remove the HostProbe.
+- **LIFE-4** Do not keep `ctx` in a closure.
+- **LIFE-5** The clock runs only while the sidebar is visible: once a second while running or compacting, once every 30 seconds when idle.
 
-### 4.3 布局集成与私有访问
+### 4.3 Layout integration and private access
 
-- **HOST-1** 只允许一处私有访问：`host/layout-host.ts` 的 `tuiPort()` 里读 `tui.layoutRoot`，读前确认 `isViewportTUI(tui)` 且 `tui.mode === "fullscreen"`，读到的必须是 `VStack` 或 `HStack`。
-- **HOST-2** 不改写 `tui`、渲染器或任何 Pi 组件（含原型）的方法；不写终端；只继承 pi-tui 导出的公开类。
-- **HOST-3** owner 标记用 `Symbol.for`；卸载时只还原自己的包裹，残留包裹会被替换而不是再包一层。
-- **HOST-4** `setLayoutRoot` 只在渲染流程之外执行，宽度变化引起的 git 与时钟调整也推迟到帧之后。
-- **HOST-5** 60 秒内布局根被换成别的对象超过 5 次进入 `failed`；形状检查失败、`setLayoutRoot` 抛错一律 fail closed，`notify` 一次，原因见 `/sidebar status`。
-- **HOST-6** 侧栏内的 ScrollView 必须设 `primary: false`。
+- **HOST-1** Exactly one private access is allowed: reading `tui.layoutRoot` inside `tuiPort()` in `host/layout-host.ts`, after confirming `isViewportTUI(tui)` and `tui.mode === "fullscreen"`; what it reads must be a `VStack` or `HStack`.
+- **HOST-2** Do not patch methods on `tui`, the renderer or any Pi component (prototypes included); do not write to the terminal; extend only public classes exported by pi-tui.
+- **HOST-3** The owner marker uses `Symbol.for`; unmounting restores only this plugin's own wrapper, and a stale wrapper is replaced rather than wrapped again.
+- **HOST-4** `setLayoutRoot` runs only outside the render path, and git and clock adjustments caused by a width change are deferred past the frame too.
+- **HOST-5** More than 5 replacements of the layout root by a different object within 60 seconds enters `failed`; a failed shape check or a throwing `setLayoutRoot` always fails closed, with one `notify` and the reason in `/sidebar status`.
+- **HOST-6** ScrollViews inside the sidebar must set `primary: false`.
 
-### 4.4 渲染
+### 4.4 Rendering
 
-- **R-1** 每行不超过分配到的宽度，用 `visibleWidth` 计算；截断用 `truncatePlain`（`truncateToWidth` 会在省略号两侧插 `\x1b[0m`，切断着色）；中文按显示宽度。
-- **R-2** render 只读快照：不调 Pi API，不遍历条目，不做 I/O；耗时用快照里的 `clock`。
-- **R-3** 结果按 `(快照版本, 宽度, 设置版本, 调色板)` 缓存；主题切换时 `invalidate()` 并重算调色板。
-- **R-4 颜色**：一律经 `palette` 取得，再经 `theme.style` 输出。
-  - `theme`：取主题 token；边框淡色 = `mixColors(面板色, borderMuted, 0.35, "srgb")`，进度条底槽同法 0.72（OKLCH 会把暖色混向偏蓝的 `borderMuted` 而偏红）。已用部分的末格用部分方块 `▏…▉`，这一格连同背景填底槽色，否则终端背景会在格子右侧露出来；`mono` 底槽是 `░` 图案，不设背景。
-  - 七个面板 token 都有颜色（OKHSL 饱和度 ≥ 0.25）且两两色相 ≥ 20° 时直接用（catppuccin mocha）；否则改用自带色相，饱和度与亮度取主题里有颜色的面板 token 的平均值（内置 dark、light 属于这种，F36）。
-  - `vivid`：固定 RGB 色板，语义色取主题；浅色背景时改用同色相、饱和度 0.9、亮度 0.5。`mono`：只用 `text`、`muted`、`dim`、加粗和语义色，成分条改用图案；`NO_COLOR` 强制 mono。
-- **R-5 符号**：只用单列宽符号；成分明细的图例用 `■`（`█` 占满整格，相邻图例会连成色柱）；`icons ascii` 全部换 ASCII 并关掉滚动条。
-- **R-6** render 整体 try/catch，出错只显示 `sidebar error (see /sidebar status)` 并记录。
-- **R-7** 不实现 `handleInput`；`handleMouse` 只处理左键按下与点击。
-- **R-8** 按语义截断：路径保留结尾（`…ssion-manager.ts`），命令和搜索词保留开头（`git status --sh…`），模型 id 和会话名从末尾省略；数字用紧凑格式（`182.3k`、`$1.284`）。
+- **R-1** Every line stays within its allotted width, measured with `visibleWidth`; truncation uses `truncatePlain` (`truncateToWidth` inserts `\x1b[0m` on both sides of the ellipsis and cuts coloured runs); CJK counts by display width.
+- **R-2** `render` only reads the snapshot: no Pi API calls, no walking entries, no I/O; elapsed time comes from the snapshot's `clock`.
+- **R-3** Results are cached on `(snapshot version, width, settings version, palette)`; a theme change calls `invalidate()` and recomputes the palette.
+- **R-4 Colours**: always obtained through `palette`, then emitted through `theme.style`.
+  - `theme`: take the theme's tokens; a faint border = `mixColors(panel colour, borderMuted, 0.35, "srgb")`, and the progress track the same way at 0.72 (OKLCH mixes warm colours toward the bluish `borderMuted` and comes out red). The last used cell uses a partial block `▏…▉` and that cell is filled with the track colour, otherwise the terminal background shows to the right of it; under `mono` the track is a `░` pattern with no background.
+  - When all seven panel tokens have colour (OKHSL saturation ≥ 0.25) and pairwise hue distance ≥ 20°, use them as they are (catppuccin mocha); otherwise switch to their own hues, with saturation and lightness taken as the average of the theme's coloured panel tokens (the built-in dark and light themes fall here, F36).
+  - `vivid`: a fixed RGB palette, semantic colours from the theme; on a light background, the same hues at saturation 0.9 and lightness 0.5. `mono`: only `text`, `muted`, `dim`, bold and the semantic colours, with the breakdown using patterns; `NO_COLOR` forces mono.
+- **R-5 Glyphs**: single-column glyphs only; the breakdown legend uses `■` (`█` fills the cell, so neighbouring legend entries merge into a bar); `icons ascii` swaps every glyph for ASCII and turns the scrollbar off.
+- **R-6** `render` is wrapped in try/catch; on failure it shows `sidebar error (see /sidebar status)` and records the error.
+- **R-7** Do not implement `handleInput`; `handleMouse` handles only the left press and clicks.
+- **R-8** Truncate by meaning: paths keep their tail (`…ssion-manager.ts`), commands and search strings keep their head (`git status --sh…`), model ids and session names elide at the end; numbers use a compact form (`182.3k`, `$1.284`).
 
-### 4.5 数据口径与刷新
+### 4.5 Data and refresh
 
-- **D-1 上下文**：以 `getContextUsage()` 为准；`undefined` 显示 "context window unknown"；`tokens` 为 null 显示 `?` 并注明下次回复后更新。
-- **D-2 自动压缩阈值**：与 Pi 的规则相同。`compaction.enabled` 为 false 时没有阈值，不画 `┊`、不显示阈值行；否则阈值 = `contextWindow − reserveTokens`，`reserveTokens` 依次取模型覆盖值、全局值、16384。
-- **D-3 token 与费用**：与 footer 同一口径（F16），按整个会话统计；只扫新增条目，条目变少时从头重扫。
-- **D-4** `reasoning` 已含在 `output` 里，不重复相加。
-- **D-5 命中率**：最近一条 assistant 的 `cacheRead / (input + cacheRead + cacheWrite)`；没用过缓存显示 `—`。
-- **D-6 计费类型**：`isUsingOAuth(model)` 为 true 显示 `subscription`，否则 `metered`。
-- **D-7 落盘状态**：没有会话文件路径 `in-memory`；有路径但没有消息 `new`；否则 `saved`。
-- **D-8 节流**：快照每次变化都请求重绘；运行中两次至少间隔 `renderThrottleMs`（200ms），空闲时下一个 tick 合并。
-- **D-9 读取时机**：上下文、用量、存储状态在会话级事件和 `message_end`、`turn_end` 读；成分在 `context_with_system` 时按观察到的请求重算，轮次、运行或压缩结束不覆盖请求快照。会话开始、跳分支或切换模型时重置为本地估算；只有未观察到请求时，才在轮次、运行或压缩结束时刷新本地估算。分支数只在少数会话级事件遍历；工具在 `session_start`、`agent_start`、`turn_end`、`agent_settled`、`mcp_servers_change` 读。
-- **D-10 git**：一次刷新跑 `status --porcelain=v2 -z --branch` 和 `diff HEAD --numstat -z`，无提交时用 `diff --cached` 加 `diff`；二进制显示 `bin`，未跟踪显示 `new`；冲突最前、未跟踪最后，其余按增删行数之和降序。
-- **D-11 上下文成分**：
-  - 六类：System（提示词及 sections）、Tools（工具定义）、Messages（文本、思考、工具调用名与参数）、Tool results、Summary、Other（自定义消息、未排除的用户 bash）；另计图片块数，`!!` 命令不计入。
-  - 每条消息用 `estimateTokens` 估算（F28）；返回 0 或抛错时按同一规则自己算。总数带 `~`，各项比例以该总数为分母；顶部进度条和 tokens / window 独立取自 Pi 的 `getContextUsage()`。
-  - `Pre-provider` 取最近一次 `context_with_system` 观察到的消息、系统提示和工具定义；只保存统计数字。后续处理器或代理仍可能改写，不能当作模型实际收到的内容。`Local history` 取当前分支投影、Pi 当前系统提示和启用的工具定义，不沿用旧请求的分项。
-- **D-12 首 token 与速度**：`before_provider_request` 记下请求时间，第一个 token 数大于 0 的 `message_update` 得出 TTFT；之后最多每 150 毫秒估算一次，显示 `~N tok/s`；`message_end` 用 `usage.output` 除以流式时长得出最终值，不足 0.25 秒保留估算。样本记入本次运行，两个以上显示 `Avg`。TTFT < 2 秒、≥ 50 tok/s 为成功色；TTFT ≥ 5 秒、< 20 tok/s 为警告色。
-- **D-12a 工具计数**：本次运行的工具分成功、失败、取消；结束时仍在运行的，中止计取消，否则计失败。新运行开始时清零，最近工具保留。
-- **D-13 本次增量**：`agent_start` 记下基线，之后显示 `+N this run` 并把进度条末尾相应的格子染成强调色；切换会话、跳分支、压缩后重置。
-- **D-14 排队消息**：`input` 带 `streamingBehavior` 时置 true；`turn_start`、`turn_end`、`agent_settled` 以 `hasPendingMessages()` 为准。
-- **D-15 工具**：已启用取 `getActiveTools()`；总数取 `getAllTools()` 中 `exposure` 不是 `hidden` 的；来源按 `mcp__` 前缀或 `builtin:mcp`、`builtin:` 前缀、其余分为 mcp / builtin / ext。
+- **D-1 Context**: `getContextUsage()` is the source of truth; `undefined` shows "context window unknown"; `null` tokens show `?` with a note that it updates after the next reply.
+- **D-2 Auto-compaction threshold**: the same rule as Pi. With `compaction.enabled` false there is no threshold — no `┊` and no threshold line; otherwise the threshold is `contextWindow − reserveTokens`, where `reserveTokens` comes from the model override, then the global value, then 16384.
+- **D-3 Tokens and cost**: the footer's accounting (F16), totalled over the whole session; only new entries are scanned, and a shrinking entry count triggers a full rescan.
+- **D-4** `reasoning` is already inside `output`, so it is not added again.
+- **D-5 Hit rate**: `cacheRead / (input + cacheRead + cacheWrite)` of the last assistant message; `—` when the cache was never used.
+- **D-6 Billing type**: `isUsingOAuth(model)` true shows `subscription`, otherwise `metered`.
+- **D-7 Storage state**: no session file path is `in-memory`; a path with no messages is `new`; otherwise `saved`.
+- **D-8 Throttling**: every snapshot change requests a render; while running, two renders are at least `renderThrottleMs` apart (200ms), and when idle they merge into the next tick.
+- **D-9 When data is read**: context, usage and storage state read on session-level events and on `message_end` and `turn_end`; the breakdown is recomputed at `context_with_system` from the observed request, and the end of a turn, run or compaction does not overwrite a request snapshot. A new session, a branch jump or a model switch resets to the local estimate; the local estimate is refreshed at the end of a turn, run or compaction only when no request was observed. The branch count walks the tree only on a few session-level events; tools are read at `session_start`, `agent_start`, `turn_end`, `agent_settled` and `mcp_servers_change`.
+- **D-10 git**: one refresh runs `status --porcelain=v2 -z --branch` and `diff HEAD --numstat -z`, or with no commits `diff --cached` plus `diff`; binary files show `bin` and untracked ones `new`; conflicts first, untracked last, everything else by added+removed descending.
+- **D-11 Context breakdown**:
+  - Six classes: System (prompt and sections), Tools (tool definitions), Messages (text, thinking, tool-call names and arguments), Tool results, Summary, Other (custom messages, user bash that is not excluded); image blocks are counted separately and `!!` commands are excluded.
+  - Each message is estimated with `estimateTokens` (F28); when it returns 0 or throws, the same rule is applied by hand. The total carries `~`, and each share uses that total as its denominator; the progress bar and tokens / window come from Pi's `getContextUsage()` independently.
+  - `Pre-provider` uses the messages, system prompt and tool definitions observed at the last `context_with_system`, storing numbers only; later handlers or proxies may still rewrite them, so it is not what the model actually received. `Local history` uses the current branch projection, Pi's current system prompt and the enabled tool definitions, and does not reuse the old request's parts.
+- **D-12 First token and speed**: `before_provider_request` records the request time, and the first `message_update` with more than 0 tokens gives the TTFT; after that an estimate at most every 150 milliseconds shows `~N tok/s`; `message_end` divides `usage.output` by the streaming duration for the final value, keeping the estimate when that is under 0.25 seconds. Samples accumulate over the run and two or more show `Avg`. TTFT < 2s and ≥ 50 tok/s use the success colour; TTFT ≥ 5s or < 20 tok/s use the warning colour.
+- **D-12a Tool counts**: this run's tools are counted as ok, failed or cancelled; a tool still running at the end counts as cancelled when it was aborted, otherwise as failed. A new run resets the counts; the recent-tools list is kept.
+- **D-13 This run's increment**: `agent_start` records a baseline, after which `+N this run` is shown and the trailing progress cells take the accent colour; switching sessions, jumping branches or compacting resets it.
+- **D-14 Queued messages**: set true by an `input` carrying `streamingBehavior`; on `turn_start`, `turn_end` and `agent_settled` it follows `hasPendingMessages()`.
+- **D-15 Tools**: enabled ones come from `getActiveTools()`; the total counts `getAllTools()` whose `exposure` is not `hidden`; sources are split by the `mcp__` prefix or `builtin:mcp`, the `builtin:` prefix, and the rest into mcp / builtin / ext.
 
-### 4.6 交互
+### 4.6 Interaction
 
-- **UX-1** `/sidebar` 是唯一入口，不带参数等同 `toggle`；每项设置都有子命令（§5.3），立即生效并写入配置；每个可保存的点击都有对应命令。
-- **UX-2** 子命令和取值都补全，每个补全项都是完整参数。
-- **UX-3** 每条命令用一行 `notify` 回显；参数无效回显用法，不改任何设置。
-- **UX-4** 手动关闭卸载并还原布局；窄屏自动隐藏只把宽度归零。
-- **UX-5** regular 模式不自动提示，只在执行 `/sidebar on` 时说明原因。
-- **UX-6** `/sidebar status` 输出模式、挂载状态、隐藏原因、宽度、颜色、面板与折叠、成分来源、git、宿主统计、配置路径和最近错误（§6.7）。
+- **UX-1** `/sidebar` is the only entry point and without arguments equals `toggle`; every setting has a subcommand (§5.3) that takes effect immediately and is written to the config; every click that can be saved has a matching command.
+- **UX-2** Subcommands and values are completed, and each completion is a complete argument.
+- **UX-3** Every command echoes one `notify` line; invalid arguments echo the usage and change nothing.
+- **UX-4** Turning the sidebar off by hand unmounts it and restores the layout; hiding on a narrow screen only zeroes the width.
+- **UX-5** Regular mode says nothing on its own, and explains itself only when `/sidebar on` is run.
+- **UX-6** `/sidebar status` prints the mode, mount state, why it is hidden, width, colours, panels and folds, breakdown source, git, host counters, config path and the most recent errors (§6.7).
 
-### 4.7 与其他扩展共存
+### 4.7 Coexisting with other extensions
 
-- **CO-1** 唯一占用的槽位是 0 行的 `belowEditor` widget；只注册 `sidebar` 一个命令名。
-- **CO-2** 其他扩展在主窗口里的东西只按变窄后的宽度渲染；Pi 自身的浮层按整屏坐标合成，可能盖住侧栏，不做处理。
-- **CO-3** 与也包裹布局根的扩展允许嵌套，互相覆盖时主动退让（HOST-5）；观察 `context_with_system` 不返回结果，其他扩展的改写不受影响。
+- **CO-1** The only slot taken is the zero-line `belowEditor` widget; only one command name, `sidebar`, is registered.
+- **CO-2** Whatever other extensions draw in the main window renders at the narrowed width; Pi's own overlays composite over the whole screen and may cover the sidebar, which is left alone.
+- **CO-3** Nesting with extensions that also wrap the layout root is allowed, and a mutual override yields (HOST-5); observing `context_with_system` returns nothing, so other extensions' rewrites are unaffected.
 
-### 4.8 配置与持久化
+### 4.8 Configuration and persistence
 
-- **CFG-1** 只有一个用户级配置 `join(getAgentDir(), "pi-sidebar.json")`，`PI_SIDEBAR_CONFIG` 可改到别处（测试用）。
-- **CFG-2** 未知键忽略并在 `/sidebar status` 提示；数值超范围夹紧；`folded` 里的未知面板名忽略。
-- **CFG-3** 写入先写临时文件再重命名，保留未知键，只写与默认值不同的项。
-- **CFG-4** 文件不是合法 JSON 时不覆盖，命令回显错误，本次运行用内存设置。
+- **CFG-1** There is one user-level config, `join(getAgentDir(), "pi-sidebar.json")`; `PI_SIDEBAR_CONFIG` points elsewhere (tests).
+- **CFG-2** Unknown keys are ignored and reported in `/sidebar status`; out-of-range numbers are clamped; unknown panel names in `folded` are ignored.
+- **CFG-3** Writes go to a temporary file and are renamed into place, keep unknown keys, and store only what differs from the defaults.
+- **CFG-4** When the file is not valid JSON it is not overwritten: the command echoes the error and this run uses in-memory settings.
 
-### 4.9 安全与错误
+### 4.9 Safety and errors
 
-- **SEC-1 git 加固**：`pi.exec` 不能设环境变量，所以每次调用带固定参数 `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false`，`diff` 另加 `--no-ext-diff --no-textconv --no-color`；只执行 `status` 和 `diff`，不联网、不提示。遗留风险：仓库配置的 clean/smudge 过滤器在 `status` 时仍可能运行；`/sidebar git off` 后不启任何 git 进程。
-- **SEC-2** 分支名、文件名、会话名、模型名、工具名和参数等外部文本，显示前去掉终端序列和控制字符并合并成一行。
-- **SEC-3** 不读凭据，不调用 `getApiKey*`；计费类型只用返回布尔值的 `isUsingOAuth`。
-- **SEC-4** git 命令有超时，同一时刻最多一个进程，会话关闭时中止正在运行的进程。
-- **ERR-1** 每个处理器各自 try/catch；上下文、用量、存储、成分、工具各自独立读取，一处出错不影响其他。
-- **ERR-2** 失败时停用侧栏并还原主窗口，不修补 Pi 的内部状态；错误只留最近 20 条，经 `/sidebar status` 查看。
-- **ERR-3** git 面板的异常各显示一行：`not a git repository`、`git: git not found`、`git: slow (retry in Ns)`、`git: unsafe repository`，其他错误显示 stderr 第一行。
+- **SEC-1 git hardening**: `pi.exec` cannot set environment variables, so every call carries the fixed arguments `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false`, and `diff` adds `--no-ext-diff --no-textconv --no-color`; only `status` and `diff` run, offline and without prompts. Residual risk: a repository's configured clean/smudge filters can still run during `status`; after `/sidebar git off` no git process starts at all.
+- **SEC-2** External text — branch names, file names, session names, model names, tool names and arguments — has terminal sequences and control characters stripped and is merged onto one line before display.
+- **SEC-3** No reading credentials, no `getApiKey*` calls; the billing type uses only the boolean-returning `isUsingOAuth`.
+- **SEC-3a quota exception (QUOTA panel)**: `src/quota/` may read the login files each CLI already keeps (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.config/github-copilot/hosts.json`, `~/.local/share/opencode/auth.json`) plus Pi's own `auth.json`, only to make one request to that vendor's own usage endpoint; the read order and endpoints are in the README's Quota section. A token stays in memory: never rendered, logged, written to the session, written to `pi-sidebar.json`, or put in a snapshot — snapshots carry only percentages, reset times and plan names. While the panel is off, no login file is read and no request is made; a 401/403 shows `sign in again` and never the token or the response body.
+- **SEC-4** git commands are time-limited, at most one process at a time, and an in-flight process is aborted when the session closes.
+- **SEC-5 API keys (optional, secondary source)**: `<agent-dir>/pi-sidebar-keys.json` holds keys the user supplies, directory 0700 and file 0600, with `PI_SIDEBAR_KEYS` pointing elsewhere. It is read only when that provider has no usable CLI login file, and only to make one request to that vendor's own endpoint and to its organization usage endpoint. A key is never rendered, logged, written to the session or put in a snapshot, and `/sidebar quota key` shows only the provider and the last four characters. A key is validated with `GET /v1/models` before it is written and is not stored when validation fails; removal goes only through `pi-sidebar key rm`. Copilot and OpenCode have no key-based usage API, so the command refuses them with that reason. Only `bin/pi-sidebar` writes the file; the extension only reads it.
 
-### 4.10 性能预算
+- **ERR-1** Every handler has its own try/catch; context, usage, storage, breakdown and tools are read independently, so one failure does not affect the others.
+- **ERR-2** On failure the sidebar is turned off and the main window restored, without repairing Pi's internals; only the last 20 errors are kept, read through `/sidebar status`.
+- **ERR-3** A git panel error takes one line each: `not a git repository`, `git: git not found`, `git: slow (retry in Ns)`, `git: unsafe repository`; anything else shows the first line of stderr.
 
-- **PERF-1** 命中缓存时 render 近乎零开销。
-- **PERF-2** 流式输出期间主动重绘每秒不超过 5 次。
-- **PERF-3** 用量只扫新增条目；分支数只在会话级事件和运行结束时遍历；`message_update` 在首 token 前每次估算，之后最多每 150 毫秒一次。
-- **PERF-4 git**：事件驱动加防抖（运行中 ≥ 5 秒、空闲 500ms、`!` 命令后 1.5 秒）；可见且空闲时才轮询（默认 15 秒）；超时后超时时间翻倍到 10 秒、轮询间隔翻倍到 2 分钟，成功即恢复。
-- **PERF-5** 调色板只在主题或颜色模式变化时重算。
-- **PERF-6** 包裹后主区每行多一次合成，这是左右分栏的固有代价；侧栏每行只用一个盒子，28 宽下方的 `│ ` 由 `EdgeFiller` 一个盒子画。基准见 §7.3。
+### 4.10 Performance budget
 
-### 4.11 测试与 CI
+- **PERF-1** A cache hit makes `render` almost free.
+- **PERF-2** While streaming, deliberate redraws stay under 5 per second.
+- **PERF-3** Usage scans only new entries; the branch count walks the tree only on session-level events and at the end of a run; `message_update` estimates on every event before the first token, then at most every 150 milliseconds.
+- **PERF-4 git**: event-driven with debounce (≥ 5 seconds while running, 500ms when idle, 1.5 seconds after a `!` command); polling only while visible and idle (15 seconds by default); after a timeout the timeout doubles to 10 seconds and the interval doubles to 2 minutes, and success restores both.
+- **PERF-5** The palette is recomputed only when the theme or the colour mode changes.
+- **PERF-6** Wrapping adds one composition per main-area line, which is the inherent cost of a split view; each sidebar line uses exactly one box, and at 28 the `│ ` below the panels is drawn by a single `EdgeFiller` box. Benchmarks in §7.3.
+- **SEC-6 Another app's database (OpenCode 2)**: OpenCode keeps its logins in `<data dir>/opencode.db` (the `credential` table), so that file is opened read-only, with one query, and closed in the same call (`OPENCODE_DB` overrides the path). Nothing is written, no WAL checkpoint runs, and a database that is missing, busy or malformed is simply "no login". A token found there is treated exactly like a CLI token: it lives for one request, and it is never refreshed, because a refresh would rotate the credential out from under OpenCode.
+- **PERF-7 quota**: refreshes only while the sidebar is visible and the panel is on; at most one request at a time, 8 seconds total timeout, wait doubling after a failure (capped at 4 hours) and restored on success; closing the panel or ending the session aborts an in-flight request. Renders hit the cache, and a line's content comes only from the snapshot.
 
-- **TEST-1** 纯函数单测：宽度、配置、git 解析、用量、成分（与真实 `estimateTokens` 对照）、工具统计、活动（计数、取消、TTFT、流式估算、最终速度、平均）、上下文阈值、状态、格式、截断，各面板在两种宽度、两种符号、展开折叠下的渲染，三种主题下的取色。
-- **TEST-2** controller 测试：假的 `pi`、`ctx` 和模拟时钟走完整运行；两种成分来源、读取失败隔离、点击的保存范围、git 关闭后不启进程、`session_shutdown` 后不再响应；扩展入口确认注册的事件与命令，且处理器都不返回值。
-- **TEST-3** layout-host 用假端口加真实 `renderLayoutFrame`：挂载、宽度与滞回、Pi 重设根、模式切换、关闭恢复、冲突退让、嵌套、残留包裹、未知形状、低终端，以及每行一个盒子、`│ ` 画到底、每格都在消化滚轮量的 ScrollView 里。
-- **TEST-4** 鼠标：只有带动作的行接管按下，单击执行一次，双击第二下不执行，右键和滚轮不处理，不请求焦点。
-- **TEST-5** git 集成测试：临时仓库里验证提交前后、重命名、二进制、子目录、冲突排序、分离 HEAD、非仓库目录。
-- **TEST-6** CI：Ubuntu/Windows/macOS × Node 22.19、24 × Pi 1.4.0，另加最新 Pi；矩阵项从 npm 装 Pi 和 TypeScript 到 `.ci/pi` 跑类型检查和测试，另一个任务跑规则、包、文档检查；截图需要浏览器和 git，不在 CI 生成。主窗口不变的几项（§7.2 的 V1–V3、V11）是发布硬门槛。
+### 4.11 Testing and CI
 
-## 5. 功能计划
+- **TEST-1** Unit tests for pure functions: width, config, git parsing, usage, breakdown (checked against the real `estimateTokens`), tool counts, activity (counts, cancellation, TTFT, streaming estimate, final speed, average), context thresholds, state, formatting, truncation, every panel at both widths, both glyph sets and expanded/folded, and colour selection under three themes.
+- **TEST-2** Controller tests: a fake `pi`, `ctx` and simulated clock drive a whole run; both breakdown sources, isolation when one read fails, the saved scope of clicks, no git process after git is turned off, no response after `session_shutdown`; the extension entry confirms the registered events and commands, and that no handler returns anything.
+- **TEST-3** layout-host with a fake port and the real `renderLayoutFrame`: mounting, width and hysteresis, Pi resetting the root, mode switches, restoring on close, yielding on conflict, nesting, stale wrappers, unknown shapes, a short terminal, and one box per line, `│ ` drawn to the bottom, every cell inside a ScrollView that consumes the wheel delta.
+- **TEST-4** Mouse: only actionable rows take the press, a single click executes once, the second click of a double click does not execute, right clicks and the wheel are ignored, and focus is never requested.
+- **TEST-5** git integration tests in temporary repositories: before and after a commit, renames, binaries, subdirectories, conflict ordering, detached HEAD, a non-repository directory.
+- **TEST-6** CI: Ubuntu/Windows/macOS × Node 22.19 and 24 × Pi 1.4.0, plus the latest Pi; matrix jobs install Pi and TypeScript from npm into `.ci/pi` and run typecheck and tests, another job runs the rules, package and docs checks; screenshots need a browser and git and are not produced in CI. The main-window checks (§7.2 V1–V3, V11) are release blockers.
 
-### 5.1 面板与数据项
+## 5. Feature plan
 
-所有数据只读，SESSION 和 CONTEXT 固定，其余滚动。
+### 5.1 Panels and data
 
-| 面板 | 数据项 | 规则 |
+All data is read-only; SESSION and CONTEXT are pinned and the rest scroll.
+
+| Panel | Data | Rules |
 |---|---|---|
-| SESSION | 名称、READY / WORKING（转圈、轮次、计时）/ COMPACTING / ERROR、空闲时长、模型与思考级别、provider、计费类型 | D-6 |
-| CONTEXT | 进度条、百分比、tokens / window、本次增量、自动压缩阈值、成分（堆叠条、六类、图片） | D-1、D-2、D-11、D-13 |
-| USAGE | 输入、输出、缓存读取、命中率、费用 | D-3..D-5 |
-| ACTIVITY | 上次运行时长与轮数、运行中工具、最近工具（参数、耗时、结果，可展开，搜索写成 `pattern in path`）、工具计数、TTFT / TPS 与平均、排队消息 | D-12、D-12a、D-14 |
-| GIT | 分支、上游、ahead/behind、文件数与增删行、按状态计数、文件列表 | D-10 |
-| TOOLS | 已启用 / 全部，按来源分组，可展开 | D-15 |
-| WORKSPACE | cwd、会话短 id、落盘状态、条目数、分支数 | D-7、F33–F34 |
+| SESSION | name, READY / WORKING (spinner, turn, timer) / COMPACTING / ERROR, idle time, model and thinking level, provider, billing type | D-6 |
+| CONTEXT | progress bar, percentage, tokens / window, this run's increment, auto-compaction threshold, breakdown (stacked bar, six classes, images) | D-1, D-2, D-11, D-13 |
+| USAGE | input, output, cache read, hit rate, cost | D-3..D-5 |
+| QUOTA | a heading per provider, then one row per window: label, bar, percentage, reset time; the value prints as `% used` or `% left`; plan name on the heading; OpenCode's own row shows the console balance in D-18; with no login and no key the panel shows `no provider auth found`; key rows in D-17 | D-16, D-17, D-18, D-19, SEC-3a, SEC-6, PERF-7 |
+| ACTIVITY | last run's duration and turns, running tool, recent tools (arguments, duration, result, expandable, a search shown as `pattern in path`), tool counts, TTFT / TPS and the average, queued messages | D-12, D-12a, D-14 |
+| GIT | branch, upstream, ahead/behind, changed file count and added/removed lines, counts by status, file list | D-10 |
+| TOOLS | enabled / all, grouped by source, expandable | D-15 |
+| WORKSPACE | cwd, short session id, storage state, entry count, branch count | D-7, F33–F34 |
 
-不做：会话列表与切换、拖动调宽、工具输出视图、页脚、编辑器边框、其他扩展的告警、TODO、子 agent 费用图、第三方面板——前几项会改变主窗口，后几项依赖其他扩展的内部数据。P2 候选：会话树视图、`pi.events` 面板、侧栏放左侧、复制会话 id、中文界面、按分支统计用量、项目级配置、快捷键。
+D-16 Quota is a read-only subscription display: no top-ups, no account switching, no login management. The only write is adding or removing a user-supplied key per SEC-5, and only for a provider with no CLI login.
 
-### 5.2 两种宽度下的写法
+D-18 OpenCode in two shapes: a Go subscription answers percent windows, and any other login answers money. A `credential` row whose `integration_id` is `anthropic`, `openai`, `google` or `github-copilot` fills that vendor's row; `opencode` fills OpenCode's own row from `GET https://opencode.ai/zen/go/v1/usage` (`Authorization: Bearer <access>`, `x-opencode-org-id` from `metadata.orgID`), which returns `usage.rolling`, `usage.weekly` and `usage.monthly` as `{ status, percent, resetsAt }` — mapped to the `5h`, `7d` and `30d` windows (Go's five-hour, weekly-Monday and monthly allowances). A 403 or 404 means this login has no Go allowance, and then the console balance is the row: `GET https://opencode.ai/console/api/billing/status`, `availableMicroCents` (else `balanceMicroCents`) in micro-cents, sent as numeric strings, `/ 100000000` dollars, `metadata.orgID` sent as `x-org-id`, read `$12.34 left`. Any other failure of the Go read is the row's error, never a silent fallback. The database wins over the legacy `auth.json`; an expired `expires` shows `sign in again` and is not refreshed.
+D-19 Quota rows: a provider is a heading row (`✓ Claude`, plan on the right) followed by one row per window — two columns of indent, the label padded to three (`5H`, `7D`, `30D`), a bar, then `N% used` or `N% left`, then the reset time. Blocks are separated by one blank row, never before the first. The percentage side is the config key `quota.percent` (`used` by default; `/sidebar quota percent used|left`, `/sidebar reset` restores `used`). The bar fills the share the digits print; its colour follows the share actually consumed, so `38% left` on a 62%-consumed window is still warn-coloured and a nearly empty bar in `left` mode still reads as used-up. One bar width for the whole panel — at most 12 cells, at least 5 — so bars of different providers line up. The reset column yields before the bar does: it shrinks to its coarse unit (`3d23h` → `3d`) and is dropped only when even that leaves fewer than five cells. Money rows (D-17, D-18) keep their amount on a row under the heading. Rendering only: the snapshot gains no field, and the style lives in the config so it survives a restart.
+D-17 Key rows: an admin key (`sk-ant-admin…`, `sk-admin-…`) reads organization usage and the row shows `$4.12 · 30d`; a personal key and a Gemini key have no usable usage endpoint, so once validated the row shows `✓ <provider> api key` with `no usage API` on the right. The distinction comes from the organization endpoint's 401 / 403, never from the key's prefix.
 
-| 面板 | 28 列（内容 26） | 36 列（内容 31） |
+Not planned: a session list and switching, drag-to-resize, a tool-output view, a footer, an editor border, other extensions' warnings, TODOs, per-subagent cost graphs, third-party panels — the first few would change the main window and the rest depend on other extensions' internals. P2 candidates: a session tree view, a `pi.events` panel, the sidebar on the left, copying the session id, a Chinese interface, per-branch usage, project-level configuration, shortcuts.
+
+### 5.2 The two widths
+
+| Panel | 28 columns (26 content) | 36 columns (31 content) |
 |---|---|---|
-| SESSION | 名称；状态与计时；模型 + 思考级别 | 再加 provider + 计费类型 |
-| CONTEXT | 进度条 + 百分比；tokens / window + 增量；成分占比取整 | 增量带 `this run`；阈值行；接近阈值提示；成分占比保留一位小数 |
-| USAGE | `in` / `out` 一行；命中率与费用一行 | 四项各一行 |
-| ACTIVITY | 上次运行；最多 2 个工具不带参数；计数放不下用 `✓ ✗ ○`；TTFT/TPS 与 Avg | 最多 `recentTools` 个工具带参数；计数写全 |
-| GIT | `⎇ 分支  ↑1`；`N changed ▸  +a −r`，点开才列文件 | 加上游名、按状态计数、前 `git.maxFiles` 个文件 |
-| TOOLS | `7 / 23  ▸ names`；来源分组 | `Active 7 / 23  ▸ names`；来源分组 |
-| WORKSPACE | CWD、Session、Storage、History（分支多于 1 时只写条目数和分支数） | 同左，History 写全 |
+| SESSION | name; state and timer; model + thinking level | plus provider + billing type |
+| CONTEXT | bar + percentage; tokens / window + increment; breakdown shares rounded | increment marked `this run`; threshold line; warning near the threshold; shares to one decimal |
+| USAGE | one line `in` / `out`; one line hit rate and cost | four lines, one per figure |
+| ACTIVITY | last run; up to 2 tools without arguments; counts shortened to `✓ ✗ ○`; TTFT/TPS and Avg | up to `recentTools` tools with arguments; counts spelled out |
+| GIT | `⎇ branch  ↑1`; `N changed ▸  +a −r`, files only once opened | plus upstream name, counts by status, the first `git.maxFiles` files |
+| TOOLS | `7 / 23  ▸ names`; grouped by source | `Active 7 / 23  ▸ names`; grouped by source |
+| WORKSPACE | CWD, Session, Storage, History (only entry and branch counts when there is more than one branch) | same, with History spelled out |
 
-### 5.3 命令与配置
+### 5.3 Commands and configuration
 
-| 命令 | 作用 |
+| Command | Effect |
 |---|---|
-| `/sidebar` · `on` · `off` · `toggle` | 显示 / 关闭（即还原布局）/ 切换 |
-| `/sidebar status` | 诊断（§6.7） |
-| `/sidebar width auto\|28\|36` | 自动选择，或固定 |
-| `/sidebar min-main <48–160>` | 主区最小宽度 |
-| `/sidebar panel <usage\|activity\|git\|tools\|workspace> on\|off` | 显示或隐藏滚动区面板 |
-| `/sidebar fold\|unfold <panel\|all>` · `breakdown on\|off` | 折叠展开；成分明细（与点击相同） |
-| `/sidebar git on\|off` · `git files <0–10>` | 同 `panel git`；关闭后不启 git。files 只影响 36 宽 |
-| `/sidebar colors theme\|vivid\|mono` · `icons unicode\|ascii` | 颜色模式；符号风格 |
-| `/sidebar reset` · `dump` | 恢复默认并回显被重置项；把当前屏幕写到临时目录（调试） |
+| `/sidebar` · `on` · `off` · `toggle` | show / turn off (restoring the layout) / switch |
+| `/sidebar status` | diagnostics (§6.7) |
+| `/sidebar width auto\|28\|36` | choose automatically, or fix it |
+| `/sidebar min-main <48–160>` | minimum width of the main area |
+| `/sidebar panel <usage\|quota\|activity\|git\|tools\|workspace> on\|off` | show or hide a scrollable panel |
+| `/sidebar fold\|unfold <panel\|all>` · `breakdown on\|off` | fold and unfold; breakdown detail (same as clicking) |
+| `/sidebar git on\|off` · `git files <0–10>` | same as `panel git`; when off, no git process starts. `files` only affects 36 columns |
+| `/sidebar quota on\|off` · `quota interval <1m\|5m\|15m\|30m\|1h\|2h\|4h>` · `quota refresh` · `quota key` | panel switch; refresh interval while visible; read once now; key status only (SEC-5; add and remove with `pi-sidebar key`) |
+| `/sidebar colors theme\|vivid\|mono` · `icons unicode\|ascii` | colour mode; glyph style |
+| `/sidebar reset` · `dump` | restore defaults and echo what was reset; write the current screen to a temporary directory (debugging) |
 
-`<agent-dir>/pi-sidebar.json` 只写与默认值不同的项；`git.pollSeconds`、`contextWarnPercent`、`contextDangerPercent`、`recentTools`、`renderThrottleMs` 只能在文件里改。
+`<agent-dir>/pi-sidebar.json` stores only what differs from the defaults; `git.pollSeconds`, any `quota.refreshSeconds` value outside the menu, `contextWarnPercent`, `contextDangerPercent`, `recentTools` and `renderThrottleMs` can only be set in the file.
 
 ```jsonc
 {
   "enabled": true,
   "width": "auto",              // "auto" | 28 | 36
-  "minMainWidth": 64,           // 主区低于它就降档或隐藏；升档需再宽 4 列
-  "panels": { "usage": true, "activity": true, "git": true, "tools": true, "workspace": true },
-  "folded": [],                 // 折叠的面板，例如 ["git"]
+  "minMainWidth": 64,           // below it the width steps down or hides; stepping up needs 4 more columns
+  "panels": { "usage": true, "quota": true, "activity": true, "git": true, "tools": true, "workspace": true },
+  "quota": { "refreshSeconds": 900 },   // 60–14400; the menu only offers 1m/5m/15m/30m/1h/2h/4h
+  "folded": [],                 // folded panels, for example ["git"]
   "contextBreakdown": true,
-  "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0：不轮询
-  "colors": "theme",            // "theme" | "vivid" | "mono"；NO_COLOR 强制 mono
+  "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0: no polling
+  "colors": "theme",            // "theme" | "vivid" | "mono"; NO_COLOR forces mono
   "icons": "unicode",           // "unicode" | "ascii"
   "contextWarnPercent": 70,
   "contextDangerPercent": 85,
@@ -304,66 +319,66 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 }
 ```
 
-## 6. 显示效果
+## 6. How it looks
 
-### 6.0 图从哪里来
+### 6.0 Where the images come from
 
-- 截图（`docs/design/preview/*.png`）由 `npm run screenshots` 从真实的 Pi 截取：Pi 的交互模式在虚拟终端里运行并加载本插件，模型按脚本回复（faux provider，带 TTFT 和流式速度）。home、agent 目录和项目都是临时的，不读写真实的 `~/.pi`，不联网；画面取自 pi-tui 自己的帧，再由 HTML 终端画出并存成 PNG。
-- 状态图（§6.6）另起一个隔离的 Pi 截每个状态：调模型窗口、压缩设置及脚本 provider 上报的 usage；百分比由 Pi 计算，面板仍是真实渲染。
+- The screenshots (`docs/design/preview/*.png`) are taken from a real Pi by `npm run screenshots`: Pi's interactive mode runs inside a virtual terminal with the plugin loaded and the model replies from a script (a faux provider with TTFT and streaming speed). Home, agent directory and project are temporary; the real `~/.pi` is neither read nor written and nothing goes over the network. The picture comes from pi-tui's own frame, drawn by an HTML terminal and saved as PNG.
+- The state images (§6.6) run a separate isolated Pi for each state: the context window is adjusted, compaction settings changed, and the scripted provider reports usage; Pi computes the percentages and the panel is still really rendered.
 
 ```bash
-npm run screenshots        # mocha 全部截图（含 §6.6 的状态图），另加 Pi light 的全屏图
-npm run preview -- ansi    # 在 24 位色终端里看面板（样例数据，不写文档）
+npm run screenshots        # every mocha screenshot (including the §6.6 states) plus Pi light's fullscreen
+npm run preview -- ansi    # view the panels in a 24-bit colour terminal (sample data, writes no docs)
 ```
 
-### 6.1 全屏（150×44，侧栏 36 列）
+### 6.1 Fullscreen (150×44, 36-column sidebar)
 
-![Pi fullscreen 中的侧栏，catppuccin mocha](./preview/pi-fullscreen-mocha.png)
+![The sidebar in Pi fullscreen, catppuccin mocha](./preview/pi-fullscreen-mocha.png)
 
-运行刚结束：两次 `read`、一个 2 秒的 `bash`、一次 `edit` 和一次 `write`，左边 114 列是 Pi 自己的布局。固定区是 SESSION 和 CONTEXT（进度条末尾的强调色是本次增量，`┊` 是自动压缩阈值，Breakdown 每行前的 `■` 是图例）；滚动区超出高度的部分用滚轮看。
+Just after a run: two `read`s, a 2-second `bash`, an `edit` and a `write`, with Pi's own layout in the 114 columns on the left. Pinned at the top are SESSION and CONTEXT (the accent colour at the end of the bar is this run's increment, `┊` is the auto-compaction threshold, and the `■` before each breakdown line is the legend); whatever the scrollable area cannot fit is reached with the wheel.
 
-Pi 内置 light 主题（面板色不够区分时改用自带色相、跟随主题亮度，R-4）：
+Pi's built-in light theme (panel colours that are too alike switch to their own hues at the theme's lightness, R-4):
 
-![Pi fullscreen 中的侧栏，Pi light 主题](./preview/pi-fullscreen-light.png)
+![The sidebar in Pi fullscreen, Pi light theme](./preview/pi-fullscreen-light.png)
 
-### 6.2 运行中
+### 6.2 While running
 
-![运行中的侧栏](./preview/sidebar-running-mocha.png)
+![The sidebar while running](./preview/sidebar-running-mocha.png)
 
-`◐ WORKING · turn 2` 每秒转一格，右侧是已用时间；`▶ bash` 是正在执行的工具；`Tools` 是本次运行的工具计数；`TTFT` 在流式中显示 `~` 估算速度，结束后换成最终值，`Avg` 是本次运行的平均；有排队消息时多一行 `↳ queued message`。
+`◐ WORKING · turn 2` advances one cell per second with the elapsed time beside it; `▶ bash` is the tool currently executing; `Tools` is this run's tool count; `TTFT` shows `~` with an estimated speed while streaming and switches to the final value afterwards, with `Avg` as this run's average; a queued message adds a `↳ queued message` line.
 
-### 6.3 28 列（终端 96 列）
+### 6.3 28 columns (96-column terminal)
 
-![28 列侧栏](./preview/pi-narrow-mocha.png)
+![The 28-column sidebar](./preview/pi-narrow-mocha.png)
 
-不画框：左侧一条细分隔线到底，面板之间用彩色标题线，文字改用短写法（§5.2）。
+No frame: a thin separator down the left, coloured title rules between panels, and the shorter wording (§5.2).
 
-### 6.4 鼠标
+### 6.4 Mouse
 
-![点击标题折叠面板、点击展开列表](./preview/sidebar-clicks-mocha.png)
+![Clicking a title to fold, clicking to expand a list](./preview/sidebar-clicks-mocha.png)
 
-右侧是点击之后：CONTEXT、USAGE 收成带摘要的标题线；`… 2 more` 展开完整工具列表（`▴ fewer` 收起）；`▸ names` 列出已启用工具名。
+On the right, after the clicks: CONTEXT and USAGE folded into title rules carrying a summary; `… 2 more` expanded into the full tool list (`▴ fewer` to fold it back); `▸ names` listing the enabled tool names.
 
-### 6.5 高度不足与符号变体
+### 6.5 Short terminals and glyph variants
 
-不足 28 行时 SESSION 和 CONTEXT 合并成 3 行紧凑框（状态行、模型、进度条），下面的面板在 `SidebarScroll` 里滚动；不足 12 行时只显示这个框。`icons ascii` 把全部符号换成 ASCII 并关掉滚动条；`colors mono`（或 `NO_COLOR`）时成分条和图例改用 `█ ▓ ▒ ░ ▚ ·` 区分，其余仍可读。
+Under 28 rows, SESSION and CONTEXT merge into one 3-line compact box (state line, model, progress bar) and the panels below scroll inside `SidebarScroll`; under 12 rows only that box is drawn. `icons ascii` swaps every glyph for ASCII and turns the scrollbar off; with `colors mono` (or `NO_COLOR`) the breakdown bar and legend use `█ ▓ ▒ ░ ▚ ·` to tell classes apart, and everything else stays readable.
 
-### 6.6 上下文面板的六种状态
+### 6.6 The context panel's six states
 
-| 状态 | 条件 | 颜色 |
+| State | Condition | Colour |
 |---|---|---|
-| (a) normal | `percent < contextWarnPercent`（70） | 已用部分 `success`，增量 `accent` |
+| (a) normal | `percent < contextWarnPercent` (70) | used part `success`, increment `accent` |
 | (b) warning | 70 ≤ `percent` < 85 | `warning` |
-| (c) danger | `percent ≥ contextDangerPercent`（85） | `error`；开启自动压缩时提示接近阈值 |
-| (d) auto-compaction off | `compaction.enabled` 为 false | 没有 `┊`、阈值行和提示 |
-| (e) after compaction | `tokens` / `percent` 为 null | 只显示底槽和 `?` |
-| (f) no context window | `getContextUsage()` 返回 `undefined` | `dim` |
+| (c) danger | `percent ≥ contextDangerPercent` (85) | `error`; warns about the threshold when auto-compaction is on |
+| (d) auto-compaction off | `compaction.enabled` false | no `┊`, no threshold line, no warning |
+| (e) after compaction | `tokens` / `percent` null | only the track and `?` |
+| (f) no context window | `getContextUsage()` returns `undefined` | `dim` |
 
-![上下文面板的五种状态](./preview/context-states-mocha.png)
+![Five states of the context panel](./preview/context-states-mocha.png)
 
-五个画面来自各自隔离的 Pi 会话，使用同一次问答。(b)–(c) 的模型窗口固定为 20,000 tokens、压缩保留量为 1,000；脚本 provider 分别上报 15,000（75%）与 18,000（90%）tokens，均低于 19,000（95%）的自动压缩阈值。保存前校验 Pi 返回的 token 数、状态区间及未触发压缩，失败即停止生成状态图。(a) 使用 200,000-token 窗口；(d) 把 `compaction.enabled` 设为 false；(f) 的模型没有 `contextWindow`。(e) 需要一次真实压缩，没有截图。
+The five pictures come from separate isolated Pi sessions using the same question and answer. For (b)–(c) the model window is fixed at 20,000 tokens with a 1,000-token reserve, and the scripted provider reports 15,000 (75%) and 18,000 (90%) tokens, both under the 19,000 (95%) auto-compaction threshold. Before saving, the token count Pi returns, the state range and the absence of compaction are checked, and the state images stop if any of that fails. (a) uses a 200,000-token window; (d) sets `compaction.enabled` to false; (f) has a model without a `contextWindow`. (e) needs a real compaction, so there is no screenshot.
 
-### 6.7 诊断输出：`/sidebar status`
+### 6.7 Diagnostic output: `/sidebar status`
 
 ```text
 pi-sidebar 1.0.4 · fullscreen · mounted · visible
@@ -378,81 +393,81 @@ config   ~/.pi/agent/pi-sidebar.json
 errors   none
 ```
 
-隐藏或停用时第一行写明原因，例如 `· hidden (main would be 60 < 64 even at width 28)`、`· inactive (sidebar needs fullscreen mode)`、`· failed (layoutRoot shape changed; sidebar off, main window untouched)`。
+When it is hidden or turned off, the first line says why, for example `· hidden (main would be 60 < 64 even at width 28)`, `· inactive (sidebar needs fullscreen mode)`, `· failed (layoutRoot shape changed; sidebar off, main window untouched)`.
 
-## 7. 风险与验证
+## 7. Risks and verification
 
-### 7.1 风险
+### 7.1 Risks
 
-| # | 风险 | 对策 |
+| # | Risk | Response |
 |---|---|---|
-| R1 | Pi 改动 `layoutRoot` 或布局结构 | 形状检查，失败即停用并提示；CI 同时覆盖最新 Pi；README 标出已验证版本 |
-| R2 | Pi 提供官方侧栏或布局 API | 迁移过去，只需替换 `host/layout-host.ts` |
-| R3 | 与其他改布局根的扩展冲突；reload 后残留旧组件 | 抖动保护与退让（HOST-5）；关闭时卸载，render 只读快照并 try/catch |
-| R4 | 第三方主窗口组件按终端宽度渲染；选区与搜索行为跟推断不符 | V11、V1–V3 实测；有问题反馈给对应扩展，不修补 |
-| R5 | 主题颜色相近；符号被显示成双宽 | `theme` 自动换自带色相（R-4）；`/sidebar colors vivid`；`/sidebar icons ascii` |
-| R6 | 大仓库或大会话变慢，git 与 agent 抢锁 | 超时、串行、防抖、退避；增量扫描（PERF-3、PERF-4） |
-| R7 | 成分估算与 Pi 的上下文占用不是同一口径 | 标 `~` 和来源；成分占比不按进度条缩放 |
-| R8 | 点击与其他鼠标功能冲突；左右分栏的合成开销 | 只接管带动作的行；每行一个盒子（PERF-6）；V10、V15 实测 |
+| R1 | Pi changes `layoutRoot` or the layout structure | Shape check; on failure it stops and says so; CI covers the latest Pi too; the README names the versions verified |
+| R2 | Pi ships an official sidebar or layout API | Migrate to it; only `host/layout-host.ts` needs replacing |
+| R3 | A conflict with another extension that wraps the layout root; stale components after a reload | Flap protection and yielding (HOST-5); unmount on close; `render` reads only the snapshot and is wrapped in try/catch |
+| R4 | Third-party main-window components render at the terminal width; selection and search behave differently than inferred | Measured in V11 and V1–V3; report problems to the extension concerned rather than patching |
+| R5 | Theme colours too alike; glyphs shown double-width | `theme` switches to its own hues (R-4); `/sidebar colors vivid`; `/sidebar icons ascii` |
+| R6 | Big repositories or long sessions slow down, git and the agent fight over the lock | Timeouts, one process at a time, debounce, back-off; incremental scans (PERF-3, PERF-4) |
+| R7 | The breakdown estimate and Pi's context usage do not share a denominator | Marked `~` with its source; breakdown shares are not scaled to the bar |
+| R8 | Clicks conflict with other mouse behaviour; the split view costs composition | Only actionable rows take the press; one box per line (PERF-6); measured in V10 and V15 |
 
-### 7.2 验证清单
+### 7.2 Verification checklist
 
-V1–V3 和 V11 检查"主窗口不变"，是发布硬门槛。实机指 Orca 内置终端 181×56 中的 Pi 1.4.0；鼠标用注入的 SGR 序列（`ESC[<0;x;yM`）。
+V1–V3 and V11 check that the main window is unchanged and are release blockers. "Real machine" means Pi 1.4.0 in Orca's built-in terminal at 181×56; the mouse is driven by injected SGR sequences (`ESC[<0;x;yM`).
 
-| # | 验证项 | 方法 | 结果 |
+| # | Check | Method | Result |
 |---|---|---|---|
-| V1 | 键盘滚动、滚轮、跳到底部、prompt 跳转正常 | 实机对比卸载侧栏 | 原型阶段正常；发布前再看一次 |
-| V2 | 搜索高亮只在主区；复制对话不含侧栏文字 | 实机粘贴检查 | 同上 |
-| V3 | 编辑器光标、中文输入法、多行输入正常 | 中文输入法实测 | 同上 |
-| V4 | 模式往返切换；退出无侧栏残留 | 实机 | 退出无残留 ✅；regular 启动不挂载 ✅；运行中切换待测 |
-| V5 | 0 行 HostProbe 不占行，能检测布局根被重设 | 实机加单测 | ✅ |
-| V6 | 侧栏任何位置的滚轮都不带动对话区 | 实机加单测 | ✅ 两种宽度的固定区、正文、面板下方、边列 |
-| V7 | 宽度切换无闪烁，滞回与 §3.2 一致 | 拖动窗口；单测 | 60–140 列单测 ✅；`min-main` 触发三种状态 ✅；拖窗口待测 |
-| V8 | `/reload`、`/new`、`/resume`、`-c` 后无失效 ctx 报错，无两个侧栏 | 实机 | `/reload`、`-c` ✅ |
-| V9 | 与其他扩展同时启用（含改主窗口的和 todo 类的） | 实机 | 与一个改主窗口的扩展同时启用 ✅；其余待测 |
-| V10 | 流式输出期间的 CPU 占用 | 与不启用侧栏对比 | 基准见 §7.3；实机 CPU 待测 |
-| V11 | 主窗口在变窄前后行为一致 | 开 / 关两种状态对比 | 待测 |
-| V12 | 补全、回显、保存；重启后保持；坏配置不被覆盖 | 实机加单测 | ✅ |
-| V13 | git 各场景正确，agent 执行 git 期间无锁冲突 | 实机加集成测试 | 工具结束后刷新、空闲轮询 ✅；冲突、分离 HEAD、重命名、二进制、子目录 ✅；大仓库待测 |
-| V14 | 颜色：不同终端、主题、256 色、`NO_COLOR` | 实机；截图 | mocha 实机 ✅；Pi light、dark 截图 ✅；浅色终端、256 色、`NO_COLOR` 待测 |
-| V15 | 鼠标：折叠、展开列表、焦点仍在编辑器、其余行能选字 | 实机；截图 | 注入点击 ✅；真实鼠标与选字待测 |
-| V16 | 成分估算与 Pi 的上下文占用分别显示 | 实机 | 当次估算 28.1k，Pi 报告 32.6k；比例不是通用误差范围 |
-| V17 | 用量、运行时长、指标与 footer 一致 | 实机 | 上下文 3.1% / 32.6k（footer 3.1% / 33k）；输入 32.1k；缓存读 59.5k；命中率 94%；上次运行 19.6s ✅ |
+| V1 | Keyboard scrolling, the wheel, jump-to-bottom, prompt jumps all work | Compare on a real machine with the sidebar unmounted | Fine in the prototype; look again before release |
+| V2 | Search highlighting stays in the main area; copied conversation contains no sidebar text | Paste and inspect on a real machine | As above |
+| V3 | Editor cursor, CJK input method, multi-line input all work | Test with a CJK input method | As above |
+| V4 | Round-trip mode switches; no sidebar remains after exit | Real machine | No residue after exit ✅; nothing mounted when started in regular mode ✅; switching while running untested |
+| V5 | The zero-line HostProbe takes no row and detects the layout root being reset | Real machine plus unit test | ✅ |
+| V6 | The wheel anywhere in the sidebar never moves the transcript | Real machine plus unit test | ✅ pinned area, body, below the panels and the edge column, at both widths |
+| V7 | Width changes without flicker, hysteresis as in §3.2 | Resize the window; unit test | Unit tests at 60–140 columns ✅; the three states triggered by `min-main` ✅; resizing untested |
+| V8 | No stale-`ctx` errors and never two sidebars after `/reload`, `/new`, `/resume`, `-c` | Real machine | `/reload`, `-c` ✅ |
+| V9 | Enabled alongside other extensions (including one that changes the main window and todo-style ones) | Real machine | ✅ with one extension that changes the main window; the rest untested |
+| V10 | CPU while streaming | Compare with the plugin unmounted | Benchmarks in §7.3; real-machine CPU untested |
+| V11 | The main window behaves the same before and after narrowing | Compare with the sidebar on and off | Untested |
+| V12 | Completion, echo, saving; kept across restarts; a corrupt config is not overwritten | Real machine plus unit test | ✅ |
+| V13 | git is correct in every scenario and does not fight the agent's own git commands | Real machine plus integration tests | Refresh after a tool finishes and idle polling ✅; conflicts, detached HEAD, renames, binaries, subdirectories ✅; large repositories untested |
+| V14 | Colours across terminals, themes, 256 colours, `NO_COLOR` | Real machine; screenshots | mocha on a real machine ✅; Pi light and dark screenshots ✅; light terminals, 256 colours, `NO_COLOR` untested |
+| V15 | Mouse: folding, expanding lists, focus staying in the editor, selecting text on other rows | Real machine; screenshots | Injected clicks ✅; a real mouse and text selection untested |
+| V16 | The breakdown estimate and Pi's context usage are shown separately | Real machine | The estimate read 28.1k against Pi's 32.6k; the ratio is not a general error range |
+| V17 | Usage, durations and metrics match the footer | Real machine | Context 3.1% / 32.6k (footer 3.1% / 33k); input 32.1k; cache read 59.5k; hit rate 94%; last run 19.6s ✅ |
 
-### 7.3 性能基准
+### 7.3 Performance benchmarks
 
-`npm run bench`，Node 26.4.0，Windows，Ryzen 9 7940H；主区是每行一段着色文字。
+`npm run bench`, Node 26.4.0, Windows, Ryzen 9 7940H; the main area is one coloured run per line.
 
-| 操作 | 中位数 | p95 |
+| Operation | Median | p95 |
 |---|---|---|
-| 侧栏各行，命中缓存 | 0.1 µs | 0.1 µs |
-| 侧栏各行，快照变化 | 79 µs | 124 µs |
-| 整帧 181×56，只有 Pi | 9 µs | 13 µs |
-| 整帧 181×56，36 列侧栏 | 4.84 ms | 7.95 ms |
-| 整帧 100×56，28 列侧栏 | 3.50 ms | 8.42 ms |
-| 用量：全量 10,000 条 | 133 µs | 201 µs |
-| 用量：之后新增 1 条 | 0.1 µs | 0.1 µs |
-| 成分：2,100 条、4.2 MB | 222 µs | 423 µs |
-| 流式估算：20 KB 回复 | 0.1 µs | 0.2 µs |
+| Sidebar lines, cache hit | 0.1 µs | 0.1 µs |
+| Sidebar lines, snapshot changed | 79 µs | 124 µs |
+| Whole frame 181×56, Pi alone | 9 µs | 13 µs |
+| Whole frame 181×56, 36-column sidebar | 4.84 ms | 7.95 ms |
+| Whole frame 100×56, 28-column sidebar | 3.50 ms | 8.42 ms |
+| Usage: 10,000 entries from scratch | 133 µs | 201 µs |
+| Usage: one new entry after that | 0.1 µs | 0.1 µs |
+| Breakdown: 2,100 entries, 4.2 MB | 222 µs | 423 µs |
+| Streaming estimate: 20 KB reply | 0.1 µs | 0.2 µs |
 
-开销几乎都在 pi-tui 的逐行合成上（F35），侧栏自己的绘制命中缓存；改成每行一个盒子（PERF-6）之前，两种宽度分别是 8.2 ms 和 5.8 ms。
+Nearly all of the cost is pi-tui's per-line composition (F35); the sidebar's own drawing hits the cache. Before each line used a single box (PERF-6) the two widths measured 8.2 ms and 5.8 ms.
 
-## 8. 决策记录
+## 8. Decision record
 
-| # | 决策 |
+| # | Decision |
 |---|---|
-| D1 | 只做 fullscreen 侧栏，主窗口保持 Pi 原样（§4.0）；regular 模式不提供替代显示 |
-| D2 | 不设快捷键，全部设置用 `/sidebar`；界面文字用英文 |
-| D3 | 只用 28、36 两种宽度，自动选择或隐藏；36 用圆角框，28 用标题线 |
-| D4 | 每面板一色，默认取当前主题；`vivid` 用固定色板并在浅色背景上自动变深 |
-| D5 | 用量按整个会话统计，与 footer 一致；成分按请求内容、每条消息用 `estimateTokens` |
-| D6 | 鼠标：标题折叠（保存）、列表展开（本会话）；只用 `handleMouse`，不接管其他行、不抢焦点 |
-| D7 | 每行只用一个盒子；任何位置的滚轮都不带动对话区 |
-| D8 | 文字预览由真实渲染器生成并在 CI 校验；截图从真实 Pi 截取（§6.0） |
-| D9 | 折叠与 Breakdown 保存，列表展开不保存：前者是布局偏好，后者是临时查看 |
+| D1 | Fullscreen-only sidebar, the main window left exactly as Pi draws it (§4.0); regular mode offers no substitute |
+| D2 | No shortcuts, every setting through `/sidebar`; interface text in English |
+| D3 | Only two widths, 28 and 36, chosen automatically or hidden; a rounded box at 36, a title rule at 28 |
+| D4 | One colour per panel, taken from the current theme by default; `vivid` uses a fixed palette that darkens on a light background |
+| D5 | Usage is totalled over the whole session, as the footer does; the breakdown follows the request content, each message through `estimateTokens` |
+| D6 | Mouse: titles fold (saved), lists expand (this session); `handleMouse` only, no other rows, no focus |
+| D7 | One box per line; the wheel anywhere never moves the transcript |
+| D8 | Text previews are produced by the real renderer and checked in CI; screenshots come from a real Pi (§6.0) |
+| D9 | Folds and the breakdown state are saved; expanded lists are not — the first is a layout preference, the second a temporary look |
 
-## 9. 下一步
+## 9. Next steps
 
-1. 剩余手工验证（§7.2）：搜索与复制、中文输入法、拖动窗口、`/settings` 切换模式、真实鼠标与选字、流式输出的 CPU、浅色终端。
-2. 发布维护：后续版本发布前完成验证并更新说明；npm 安装方式见 §4.1。
-3. 之后按需从 §5.1 的 P2 候选里挑选。
+1. The remaining manual checks (§7.2): search and copy, CJK input, resizing the window, switching modes from `/settings`, a real mouse and text selection, CPU while streaming, light terminals.
+2. Release maintenance: finish the checks before the next release and update the notes; the npm install is in §4.1.
+3. Afterwards, pick from the P2 candidates in §5.1 as needed.

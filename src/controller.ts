@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { SidebarActions } from "./commands.ts";
@@ -9,17 +9,22 @@ import {
   type BodyPanel,
   changedSettings,
   type ColorMode,
+  clamp,
   defaultConfig,
   type IconMode,
+  LIMITS,
   loadConfig,
   PANEL_NAMES,
   type PanelName,
   type SidebarConfig,
   saveConfig,
+  type QuotaPercent,
 } from "./config.ts";
 import { GitMonitor } from "./git/monitor.ts";
 import { type LayoutSettings, LayoutHost, tuiPort } from "./host/layout-host.ts";
 import { STEP_UP_MARGIN, WIDE_MAIN_EXTRA, type SidebarWidth, type WidthSetting } from "./layout/width.ts";
+import { KEY_LABELS, KEY_PROVIDERS, lastFour, readKeys } from "./quota/keys.ts";
+import { QuotaMonitor } from "./quota/monitor.ts";
 import {
   endRun,
   endTool,
@@ -52,12 +57,12 @@ import {
   sessionName,
   statusOf,
 } from "./state/session.ts";
-import { emptySnapshot, type GitState, type SidebarSnapshot } from "./state/snapshot.ts";
+import { emptySnapshot, type GitState, type QuotaState, type SidebarSnapshot } from "./state/snapshot.ts";
 import { RenderScheduler, type SnapshotChange, SnapshotStore } from "./state/store.ts";
 import { readTools } from "./state/tools.ts";
 import { scanUsage, startScan, type UsageScan } from "./state/usage.ts";
 import { countBranches, displayPath, shortSessionId, storageState } from "./state/workspace.ts";
-import { formatAge } from "./ui/format.ts";
+import { formatAge, formatInterval } from "./ui/format.ts";
 import { glyphsFor } from "./ui/glyphs.ts";
 import { Palette } from "./ui/palette.ts";
 import type { Action, ToggleKey } from "./ui/rows.ts";
@@ -113,6 +118,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
   private ui?: Ui;
   private theme?: Theme;
   private git?: GitMonitor;
+  private quota?: QuotaMonitor;
+  private keysCache?: { at: number; text: string };
   private cwd = "";
   /** A TUI session is running; handlers do nothing outside one. */
   private active = false;
@@ -172,6 +179,12 @@ export class SidebarController implements SidebarModel, SidebarActions {
         onState: (state) => this.onGitState(state),
         pollSeconds: this.config.git.pollSeconds,
       });
+      this.quota = new QuotaMonitor({
+        refreshSeconds: this.config.quota.refreshSeconds,
+        home: homedir(),
+        agentDir: dirname(this.configFile),
+        onState: (state) => this.onQuotaState(state),
+      });
       ctx.ui.setWidget(
         PROBE_KEY,
         (tui, theme) => {
@@ -199,6 +212,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.active = false;
     this.layout.detach();
     this.git?.dispose();
+    this.quota?.dispose();
+    this.quota = undefined;
     this.git = undefined;
     this.stopTicker();
     this.renders.cancel();
@@ -504,6 +519,11 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.store.update(() => ({ git: state }));
   }
 
+  private onQuotaState(state: QuotaState): void {
+    if (!this.active || !this.config.panels.quota) return;
+    this.store.update(() => ({ quota: state }));
+  }
+
   /** From the layout pass: only record, act after the frame. */
   private onWidthChanged(width: 0 | SidebarWidth): void {
     this.width = width;
@@ -520,6 +540,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
     if (!this.active) return;
     // A folded GIT panel still shows the branch and the count in its title line.
     this.git?.setActive(this.width > 0 && this.config.panels.git);
+    this.quota?.setActive(this.width > 0 && this.config.panels.quota);
     this.updateTicker();
   }
 
@@ -554,6 +575,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       dangerPercent: config.contextDangerPercent,
       recentTools: config.recentTools,
       maxFiles: config.git.maxFiles,
+      quotaPercent: config.quota.percent,
       expanded: { ...this.opened, breakdown: config.contextBreakdown },
       panels: config.panels,
       folded: new Set(config.folded),
@@ -647,6 +669,34 @@ export class SidebarController implements SidebarModel, SidebarActions {
     return `sidebar: context breakdown ${on ? "shown" : "hidden"} ${this.apply()}`;
   }
 
+  /** `/sidebar quota interval`: the accepted steps are enforced by the command, the range here (CFG-2). */
+  setQuotaInterval(seconds: number): string {
+    const refreshSeconds = clamp(seconds, LIMITS.quotaSeconds);
+    this.config = { ...this.config, quota: { ...this.config.quota, refreshSeconds } };
+    return `sidebar: quota interval set to ${formatInterval(refreshSeconds)} ${this.apply()}`;
+  }
+
+  /** `/sidebar quota percent`: the same numbers, printed as the share used or the share left (D-19). */
+  setQuotaPercent(percent: QuotaPercent): string {
+    this.config = { ...this.config, quota: { ...this.config.quota, percent } };
+    return `sidebar: quota percent ${percent} ${this.apply()}`;
+  }
+
+  /** `/sidebar quota refresh`: one read now, even while the panel is hidden. */
+  refreshQuota(): string {
+    if (this.quota === undefined) return "sidebar: quota is only read while Pi is running with the sidebar attached";
+    this.quota.refresh();
+    return "sidebar: quota refresh started";
+  }
+
+  /**
+   * `/sidebar quota key`: what the CLI stored, never the key itself. The file is read at most once
+   * every 30 seconds and not at all while the panel is off (SEC-5).
+   */
+  quotaKeys(): string {
+    return `sidebar: keys ${this.keysSummary()} · change with pi-sidebar key set|rm`;
+  }
+
   setGitFiles(count: number): string {
     this.config = { ...this.config, git: { ...this.config.git, maxFiles: count } };
     return `sidebar: git files set to ${count} (listed at width 36) ${this.apply()}`;
@@ -708,6 +758,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
       `panels   ${shown.join(", ")}${hidden.length > 0 ? ` · off: ${hidden.join(", ")}` : ""}${config.folded.length > 0 ? ` · folded: ${config.folded.join(", ")}` : ""}`,
       `context  breakdown ${breakdown}`,
       `git      ${this.gitStatus()}`,
+      `quota    ${this.quotaStatus()}`,
+      `keys     ${this.keysSummary()}`,
       `host     ${host} · mounts ${mounts} · remounts ${remounts} · conflicts ${conflicts} · probe frames ${probeFrames} · width changes ${widthChanges}`,
       `config   ${this.configFile}${this.configWarnings.length > 0 ? ` · ${this.configWarnings.join("; ")}` : ""}`,
       `errors   ${this.errors.length > 0 ? this.errors.slice(-3).join(" | ") : "none"}`,
@@ -730,6 +782,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.renderEpoch++;
     if (this.active) {
       this.git?.setPollSeconds(this.config.git.pollSeconds);
+      this.quota?.setRefreshSeconds(this.config.quota.refreshSeconds);
       if (!this.config.panels.git) {
         this.git?.setActive(false);
         if (this.store.snapshot.git.kind !== "off") this.store.update(() => ({ git: { kind: "off" } }));
@@ -750,6 +803,42 @@ export class SidebarController implements SidebarModel, SidebarActions {
     } catch (error) {
       this.reportError("save config", error);
       return `(not saved: ${errorText(error)})`;
+    }
+  }
+
+  /** Cached for 30 seconds so status and the command do not read the key file per call. */
+  private keysSummary(): string {
+    if (!this.config.panels.quota) return "off (the quota panel is off, so no key file is read)";
+    const now = Date.now();
+    if (this.keysCache !== undefined && now - this.keysCache.at < 30_000) return this.keysCache.text;
+    let text: string;
+    try {
+      const keys = readKeys({ agentDir: dirname(this.configFile) });
+      const parts = KEY_PROVIDERS.flatMap((id) => {
+        const stored = keys.get(id);
+        return stored === undefined ? [] : [`${KEY_LABELS[id] ?? id} …${lastFour(stored.key)}`];
+      });
+      text = parts.length === 0 ? "none stored" : parts.join(", ");
+    } catch (error) {
+      text = `unreadable (${errorText(error)})`;
+    }
+    this.keysCache = { at: now, text };
+    return text;
+  }
+
+  private quotaStatus(): string {
+    if (!this.config.panels.quota) return "off (no auth files read, no requests)";
+    const interval = `refreshes every ${formatInterval(this.config.quota.refreshSeconds)} while visible · shows % ${this.config.quota.percent}`;
+    const state = this.store.snapshot.quota;
+    switch (state.kind) {
+      case "loading":
+        return `waiting for the first refresh · ${interval}`;
+      case "error":
+        return `error: ${state.message} · ${interval}`;
+      case "ok": {
+        const signedIn = state.providers.filter((provider) => provider.kind === "ok").length;
+        return `${signedIn}/${state.providers.length} signed in · refreshed ${formatAge(Date.now() - state.at)} ago · ${interval}`;
+      }
     }
   }
 

@@ -33,7 +33,7 @@ npm run bench             # timings of rendering and scans
 
 ## Code conventions
 
-- Comments, identifiers and commit messages are English; the design document and conversation are Chinese.
+- Comments, identifiers, commit messages and the design document are English. The conversation may be in the user's language.
 - Comments cite the design rules (`MAIN-x`, `R-x`, `D-x`, `PERF-x`, `SEC-x`, `PKG-x`, `TEST-x`). When a rule changes, update its number in the document so the citations stay valid.
 - New data goes in `src/state/`; a new panel is a pure function in `src/ui/panels.ts` and must handle both widths, 28 and 36.
 - Branch names, file names, session names, tool arguments and other external text go through `src/util.ts` to strip terminal sequences and control characters before they are displayed.
@@ -41,7 +41,9 @@ npm run bench             # timings of rendering and scans
 
 ## Safety
 
-- Never read credentials such as `~/.pi/agent/auth.json`; billing uses the boolean `isUsingOAuth` only.
+- Never read credentials for anything except the quota panel's own usage request: billing uses the boolean `isUsingOAuth` only, and `src/quota/` may read one OAuth token to call that vendor's usage endpoint (SEC-3a). The token stays in memory - never rendered, logged, persisted, or sent anywhere else.
+- Another app's database is a credential source only under SEC-6: OpenCode's `opencode.db` is opened `readOnly`, queried once, and closed in the same call, with no refresh of what it stores. It never becomes a second source of truth and never feeds a write path.
+- A user-supplied key is the same kind of secret (SEC-5): `src/quota/keys.ts` holds the store, only `bin/pi-sidebar.ts` writes it, and the extension reads it solely where no CLI login exists. It never reaches a snapshot, a log line, a rendered row, or the session, and `bin/` stays outside `src/` so the §4.0 scan still covers only the extension (PKG-8).
 - Never modify the user's Pi settings. Live tests use a temporary `PI_SIDEBAR_CONFIG` and an isolated `HOME`, `USERPROFILE` and `PI_CODING_AGENT_DIR`.
 - Git runs only the read-only commands and fixed flags listed under `SEC-1`, offline and without prompts.
 

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, HStack, VStack } from "@earendil-works/pi-tui";
 import { renderLayoutFrame } from "@earendil-works/pi-tui/dist/layout.js";
+import { loadConfig } from "../src/config.ts";
 import { SidebarController } from "../src/controller.ts";
 import { fallbackEstimate, toolTokens } from "../src/state/composition.ts";
 import { fakeTheme } from "./helpers.ts";
@@ -330,4 +331,43 @@ test("session_shutdown takes the probe away and later events change nothing", ()
   controller.onMessageUpdate(assistant(40));
   controller.onAgentSettled(false, ctx);
   assert.equal(controller.snapshot.version, version);
+});
+
+test("/sidebar quota key reports what the CLI stored and never reads it while the panel is off", () => {
+  const previous = process.env.PI_SIDEBAR_KEYS;
+  const { controller, configFile } = harness();
+  const keysPath = join(configFile, "..", "keys.json");
+  process.env.PI_SIDEBAR_KEYS = keysPath;
+  try {
+    assert.match(controller.quotaKeys(), /none stored/);
+    assert.match(controller.quotaKeys(), /pi-sidebar key set\|rm/);
+
+    writeFileSync(
+      keysPath,
+      JSON.stringify({ version: 1, keys: { claude: { key: "sk-ant-admin-EXAMPLE-0000abcd", addedAt: 1 } } }),
+    );
+    const fresh = harness();
+    assert.match(fresh.controller.quotaKeys(), /Claude …abcd/);
+    assert.equal(fresh.controller.quotaKeys().includes("sk-ant-admin"), false);
+    assert.match(fresh.controller.statusText(), /^keys {5}Claude …abcd$/m);
+
+    const off = harness();
+    off.controller.setPanel("quota", false);
+    assert.match(off.controller.quotaKeys(), /the quota panel is off/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_SIDEBAR_KEYS;
+    else process.env.PI_SIDEBAR_KEYS = previous;
+  }
+});
+
+test("/sidebar quota percent changes what the panel prints and is saved, and reset brings back used", () => {
+  const { controller, configFile } = harness();
+  assert.equal(controller.view().quotaPercent, "used");
+  assert.match(controller.setQuotaPercent("left"), /quota percent left/);
+  assert.equal(controller.view().quotaPercent, "left");
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")).quota, { percent: "left" }, "only the change is written");
+
+  assert.equal(loadConfig(configFile).config.quota.percent, "left", "a new session starts where the last one left off");
+  assert.match(controller.reset(), /reset/);
+  assert.equal(controller.view().quotaPercent, "used");
 });

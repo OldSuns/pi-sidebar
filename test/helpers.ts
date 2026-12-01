@@ -26,6 +26,7 @@ export function testView(overrides: Partial<SidebarView> = {}, icons: IconMode =
     dangerPercent: 85,
     recentTools: 3,
     maxFiles: 3,
+    quotaPercent: "used",
     expanded: { breakdown: true, gitFiles: false, recentTools: false, toolNames: false },
     panels: defaultConfig().panels,
     folded: new Set(),
@@ -69,6 +70,26 @@ export function sampleSnapshot(overrides: Partial<SidebarSnapshot> = {}): Sideba
       samples: { ttft: [2_600, 1_200, 1_500, 1_300, 1_700, 1_400], tps: [32, 38.5, 44.1, 36.7, 40.3, 41.2] },
       counts: { ok: 3, failed: 1, cancelled: 0 },
       queued: false,
+    },
+    quota: {
+      kind: "ok",
+      at: NOW,
+      providers: [
+        {
+          id: "claude",
+          label: "Claude",
+          kind: "ok",
+          plan: "max",
+          windows: [
+            { label: "5h", usedPercent: 62, resetsAt: NOW + 7_200_000 },
+            { label: "7d", usedPercent: 41 },
+          ],
+        },
+        { id: "codex", label: "Codex", kind: "ok", windows: [{ label: "5h", usedPercent: 18, resetsAt: NOW + 600_000 }] },
+        { id: "gemini", label: "Gemini", kind: "missing" },
+        { id: "copilot", label: "Copilot", kind: "expired" },
+        { id: "opencode", label: "OpenCode", kind: "error", message: "sign in again" },
+      ],
     },
     git: {
       kind: "ok",
