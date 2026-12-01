@@ -6,7 +6,7 @@
  */
 
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import type { QuotaProviderId, QuotaWindow } from "../state/snapshot.ts";
 
@@ -34,7 +34,7 @@ export function openCodeDbPath(home = homedir(), env: NodeJS.ProcessEnv = proces
   const dataHome = env.XDG_DATA_HOME === undefined || env.XDG_DATA_HOME === "" ? join(home, ".local", "share") : env.XDG_DATA_HOME;
   const dataDir = join(dataHome, "opencode");
   if (override === undefined || override === "") return join(dataDir, "opencode.db");
-  return override.startsWith("/") ? override : join(dataDir, override);
+  return isAbsolute(override) ? override : join(dataDir, override);
 }
 
 interface Row {

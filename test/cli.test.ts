@@ -139,7 +139,11 @@ test("a rejected key is reported and nothing is written", async () => {
   }
 });
 
-test("a symlinked bin still runs, the way npm link and a global install start it", () => {
+test("a symlinked bin still runs, the way npm link and a global install start it", (t) => {
+  if (process.platform === "win32") {
+    t.skip("a symlink needs a privilege a Windows CI runner does not have");
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), "pi-sidebar-link-"));
   const link = join(dir, "pi-sidebar.ts");
   symlinkSync(BIN, link);
