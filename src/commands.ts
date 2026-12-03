@@ -13,6 +13,7 @@ export interface SidebarActions {
   setPanel(panel: BodyPanel, on: boolean): string;
   setFold(panel: PanelName | "all", folded: boolean): string;
   setBreakdown(on: boolean): string;
+  setShowCost(on: boolean): string;
   setGitFiles(count: number): string;
   setColors(colors: ColorMode): string;
   setIcons(icons: IconMode): string;
@@ -22,7 +23,7 @@ export interface SidebarActions {
 }
 
 export const USAGE =
-  "Usage: /sidebar [on|off|toggle|status|reset] | width auto|28|36 | min-main <48-160> | panel <usage|activity|git|tools|workspace> on|off | fold|unfold <panel|all> | breakdown on|off | git on|off | git files <0-10> | colors theme|vivid|mono | icons unicode|ascii";
+  "Usage: /sidebar [on|off|toggle|status|reset] | width auto|28|36 | min-main <48-160> | panel <usage|activity|git|tools|workspace> on|off | fold|unfold <panel|all> | breakdown on|off | cost on|off | git on|off | git files <0-10> | colors theme|vivid|mono | icons unicode|ascii";
 
 const item = (value: string, description: string): AutocompleteItem => ({ value, label: value, description });
 
@@ -46,6 +47,8 @@ const COMPLETIONS: readonly AutocompleteItem[] = [
   item("unfold all", "unfold every panel"),
   item("breakdown on", "show the estimated context breakdown under the CONTEXT bar"),
   item("breakdown off", "hide the context breakdown"),
+  item("cost on", "show cost in the USAGE panel"),
+  item("cost off", "hide cost in the USAGE panel"),
   item("git on", "show the GIT panel"),
   item("git off", "hide the GIT panel; no git processes are started"),
   item("git files 3", "changed files listed at width 36 (0-10)"),
@@ -123,6 +126,9 @@ export function runSidebarCommand(actions: SidebarActions, args: string): Comman
       case "breakdown":
         if (words.length === 2 && (first === "on" || first === "off")) return info(actions.setBreakdown(first === "on"));
         return invalid("breakdown takes on or off");
+      case "cost":
+        if (words.length === 2 && (first === "on" || first === "off")) return info(actions.setShowCost(first === "on"));
+        return invalid("cost takes on or off");
       case "git": {
         if (words.length === 2 && (first === "on" || first === "off")) return info(actions.setPanel("git", first === "on"));
         const count = wholeNumber(second);

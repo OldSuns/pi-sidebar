@@ -10,7 +10,7 @@ Seven panels, each with its own colour:
 
 - **SESSION** — name, status (ready, working with run clock and turn, compacting, error), model, thinking level, provider, billing (subscription or metered).
 - **CONTEXT** — usage bar, tokens / window, growth during the current run, the auto-compact threshold while compaction is on, and a breakdown of the context by part: system prompt, tool declarations, messages, tool results, summaries, other, images.
-- **USAGE** — input, output, cache reads and hit rate, cost for the whole session; the same totals as Pi's footer.
+- **USAGE** — input, output, cache reads and hit rate, cost for the whole session; the same totals as Pi's footer. Hide cost with `/sidebar cost off` while keeping the other statistics.
 - **ACTIVITY** — running and recent tools with arguments and times, the run's tools by outcome, last run length and turns, time to first token and output speed (a live `~` estimate while a reply streams) with the run's average, queued messages.
 - **GIT** — branch, upstream, ahead/behind, changed files with added and removed lines.
 - **TOOLS** — tools declared to the model against all tools, by origin (built-in, MCP, extensions).
@@ -42,6 +42,7 @@ Everything is a `/sidebar` command. Each one applies at once and is saved in `~/
 | `/sidebar panel <usage\|activity\|git\|tools\|workspace> on\|off` | Show or hide a lower panel |
 | `/sidebar fold\|unfold <panel\|all>` | Fold a panel to its title line |
 | `/sidebar breakdown on\|off` | The context breakdown under the CONTEXT bar |
+| `/sidebar cost on\|off` | Show or hide cost in USAGE, including its folded summary (default on) |
 | `/sidebar git on\|off` · `git files <0-10>` | The GIT panel; files are listed at width 36 |
 | `/sidebar colors theme\|vivid\|mono` | Colours from the theme, fixed vivid colours, or none (`NO_COLOR` forces mono). Where a theme's colours are too alike to tell the panels apart, as in Pi's built-in themes, `theme` keeps seven distinct hues at the theme's lightness |
 | `/sidebar icons unicode\|ascii` | Plain ASCII for terminals that draw some symbols double-width |
@@ -67,6 +68,7 @@ The sidebar never takes keyboard focus, and selecting text elsewhere works as be
   "panels": { "usage": true, "activity": true, "git": true, "tools": true, "workspace": true },
   "folded": [],                 // panel names, e.g. ["git"]
   "contextBreakdown": true,
+  "showCost": true,             // false: hide cost in USAGE; keep token counts and hit rate
   "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0: no polling
   "colors": "theme",            // "theme" | "vivid" | "mono"
   "icons": "unicode",           // "unicode" | "ascii"

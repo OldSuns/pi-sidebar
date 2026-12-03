@@ -17,6 +17,7 @@ function stubActions() {
     setPanel: (panel, on) => record(`panel ${panel} ${on}`),
     setFold: (panel, folded) => record(`fold ${panel} ${folded}`),
     setBreakdown: (on) => record(`breakdown ${on}`),
+    setShowCost: (on) => record(`cost ${on}`),
     setGitFiles: (count) => record(`git files ${count}`),
     setColors: (colors) => record(`colors ${colors}`),
     setIcons: (icons) => record(`icons ${icons}`),
@@ -48,6 +49,8 @@ test("every subcommand reaches its action", () => {
     ["unfold all", "fold all false"],
     ["breakdown off", "breakdown false"],
     ["breakdown on", "breakdown true"],
+    ["cost off", "cost false"],
+    [" COST   ON ", "cost true"],
     ["git off", "panel git false"],
     ["git on", "panel git true"],
     ["git files 0", "git files 0"],
@@ -76,6 +79,10 @@ test("invalid input changes nothing and shows the usage", () => {
     "fold everything",
     "unfold",
     "breakdown maybe",
+    "cost",
+    "cost maybe",
+    "cost on extra",
+    "cost off extra",
     "git files 11",
     "git files",
     "colors neon",
@@ -104,6 +111,7 @@ test("completions narrow by what was typed", () => {
   assert.deepEqual(completions("w")?.map((item) => item.value), ["width auto", "width 28", "width 36"]);
   assert.deepEqual(completions("panel  g")?.map((item) => item.value), ["panel git on", "panel git off"]);
   assert.deepEqual(completions("GIT F")?.map((item) => item.value), ["git files 3"]);
+  assert.deepEqual(completions("COST ")?.map((item) => item.value), ["cost on", "cost off"]);
   assert.deepEqual(completions("unfold a")?.map((item) => item.value), ["unfold activity", "unfold all"]);
   assert.equal(completions("zzz"), null);
   assert.ok((completions("")?.length ?? 0) > 30);

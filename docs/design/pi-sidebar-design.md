@@ -197,7 +197,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **UX-3** 每条命令用一行 `notify` 回显；参数无效回显用法，不改任何设置。
 - **UX-4** 手动关闭卸载并还原布局；窄屏自动隐藏只把宽度归零。
 - **UX-5** regular 模式不自动提示，只在执行 `/sidebar on` 时说明原因。
-- **UX-6** `/sidebar status` 输出模式、挂载状态、隐藏原因、宽度、颜色、面板与折叠、成分来源、git、宿主统计、配置路径和最近错误（§6.7）。
+- **UX-6** `/sidebar status` 输出模式、挂载状态、隐藏原因、宽度、颜色、面板与折叠、成分来源、USAGE 费用显示设置、git、宿主统计、配置路径和最近错误（§6.7）。
 
 ### 4.7 与其他扩展共存
 
@@ -250,7 +250,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 |---|---|---|
 | SESSION | 名称、READY / WORKING（转圈、轮次、计时）/ COMPACTING / ERROR、空闲时长、模型与思考级别、provider、计费类型 | D-6 |
 | CONTEXT | 进度条、百分比、tokens / window、本次增量、自动压缩阈值、成分（堆叠条、六类、图片） | D-1、D-2、D-11、D-13 |
-| USAGE | 输入、输出、缓存读取、命中率、费用 | D-3..D-5 |
+| USAGE | 输入、输出、缓存读取、命中率、费用（可隐藏） | D-3..D-5 |
 | ACTIVITY | 上次运行时长与轮数、运行中工具、最近工具（参数、耗时、结果，可展开，搜索写成 `pattern in path`）、工具计数、TTFT / TPS 与平均、排队消息 | D-12、D-12a、D-14 |
 | GIT | 分支、上游、ahead/behind、文件数与增删行、按状态计数、文件列表 | D-10 |
 | TOOLS | 已启用 / 全部，按来源分组，可展开 | D-15 |
@@ -270,6 +270,8 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 | TOOLS | `7 / 23  ▸ names`；来源分组 | `Active 7 / 23  ▸ names`；来源分组 |
 | WORKSPACE | CWD、Session、Storage、History（分支多于 1 时只写条目数和分支数） | 同左，History 写全 |
 
+`showCost: false` 时，36 列省略 Cost 整行；28 列第二行仅保留命中率；两种宽度的折叠摘要仅显示输入与输出 token 总量。默认 `true`，显示保持不变。
+
 ### 5.3 命令与配置
 
 | 命令 | 作用 |
@@ -280,6 +282,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 | `/sidebar min-main <48–160>` | 主区最小宽度 |
 | `/sidebar panel <usage\|activity\|git\|tools\|workspace> on\|off` | 显示或隐藏滚动区面板 |
 | `/sidebar fold\|unfold <panel\|all>` · `breakdown on\|off` | 折叠展开；成分明细（与点击相同） |
+| `/sidebar cost on\|off` | 显示或隐藏 USAGE 的费用（含折叠摘要），其余用量统计保留；默认 on |
 | `/sidebar git on\|off` · `git files <0–10>` | 同 `panel git`；关闭后不启 git。files 只影响 36 宽 |
 | `/sidebar colors theme\|vivid\|mono` · `icons unicode\|ascii` | 颜色模式；符号风格 |
 | `/sidebar reset` · `dump` | 恢复默认并回显被重置项；把当前屏幕写到临时目录（调试） |
@@ -294,6 +297,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
   "panels": { "usage": true, "activity": true, "git": true, "tools": true, "workspace": true },
   "folded": [],                 // 折叠的面板，例如 ["git"]
   "contextBreakdown": true,
+  "showCost": true,             // false：隐藏 USAGE 费用，保留 token 与命中率
   "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0：不轮询
   "colors": "theme",            // "theme" | "vivid" | "mono"；NO_COLOR 强制 mono
   "icons": "unicode",           // "unicode" | "ascii"
@@ -372,11 +376,14 @@ rules    auto · 36 if cols-36 >= 110, else 28 if cols-28 >= 64, else hidden · 
 look     colors theme · icons unicode · theme catppuccin-tui-mocha
 panels   session, context, usage, activity, git, tools, workspace
 context  breakdown estimated from the last pre-provider transcript
+usage    cost shown
 git      ok · 9 changed · refreshed <1m ago (172 ms) · polls every 15s while visible and idle
 host     layout root wrapped (owner ok) · mounts 1 · remounts 0 · conflicts 0 · probe frames 63
 config   ~/.pi/agent/pi-sidebar.json
 errors   none
 ```
+
+`usage` 行以 `cost shown` 或 `cost hidden` 表示费用显示设置。
 
 隐藏或停用时第一行写明原因，例如 `· hidden (main would be 60 < 64 even at width 28)`、`· inactive (sidebar needs fullscreen mode)`、`· failed (layoutRoot shape changed; sidebar off, main window untouched)`。
 

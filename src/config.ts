@@ -21,6 +21,8 @@ export interface SidebarConfig {
   folded: PanelName[];
   /** The estimated context breakdown under the CONTEXT bar. */
   contextBreakdown: boolean;
+  /** Show estimated cost in the USAGE panel (design §5.2). */
+  showCost: boolean;
   git: { maxFiles: number; pollSeconds: number };
   colors: ColorMode;
   icons: IconMode;
@@ -38,6 +40,7 @@ export function defaultConfig(): SidebarConfig {
     panels: { usage: true, activity: true, git: true, tools: true, workspace: true },
     folded: [],
     contextBreakdown: true,
+    showCost: true,
     git: { maxFiles: 3, pollSeconds: 15 },
     colors: "theme",
     icons: "unicode",
@@ -102,6 +105,7 @@ export function parseConfig(raw: unknown): LoadedConfig {
     warnings.push("folded must be a list of panel names");
   }
   config.contextBreakdown = readBoolean(raw.contextBreakdown, "contextBreakdown", warnings) ?? config.contextBreakdown;
+  config.showCost = readBoolean(raw.showCost, "showCost", warnings) ?? config.showCost;
   if (isRecord(raw.git)) {
     reportUnknown(raw.git, config.git, "git.", warnings);
     config.git.maxFiles = readNumber(raw.git.maxFiles, "git.maxFiles", LIMITS.maxFiles, warnings) ?? config.git.maxFiles;

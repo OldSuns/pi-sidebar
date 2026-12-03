@@ -554,6 +554,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       dangerPercent: config.contextDangerPercent,
       recentTools: config.recentTools,
       maxFiles: config.git.maxFiles,
+      showCost: config.showCost,
       expanded: { ...this.opened, breakdown: config.contextBreakdown },
       panels: config.panels,
       folded: new Set(config.folded),
@@ -647,6 +648,11 @@ export class SidebarController implements SidebarModel, SidebarActions {
     return `sidebar: context breakdown ${on ? "shown" : "hidden"} ${this.apply()}`;
   }
 
+  setShowCost(on: boolean): string {
+    this.config = { ...this.config, showCost: on };
+    return `sidebar: cost ${on ? "shown" : "hidden"} ${this.apply()}`;
+  }
+
   setGitFiles(count: number): string {
     this.config = { ...this.config, git: { ...this.config.git, maxFiles: count } };
     return `sidebar: git files set to ${count} (listed at width 36) ${this.apply()}`;
@@ -707,6 +713,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       `look     colors ${this.colorMode()}${noColorRequested() ? " (NO_COLOR)" : ""} · icons ${config.icons} · theme ${this.theme?.name ?? "?"}`,
       `panels   ${shown.join(", ")}${hidden.length > 0 ? ` · off: ${hidden.join(", ")}` : ""}${config.folded.length > 0 ? ` · folded: ${config.folded.join(", ")}` : ""}`,
       `context  breakdown ${breakdown}`,
+      `usage    cost ${config.showCost ? "shown" : "hidden"}`,
       `git      ${this.gitStatus()}`,
       `host     ${host} · mounts ${mounts} · remounts ${remounts} · conflicts ${conflicts} · probe frames ${probeFrames} · width changes ${widthChanges}`,
       `config   ${this.configFile}${this.configWarnings.length > 0 ? ` · ${this.configWarnings.join("; ")}` : ""}`,
