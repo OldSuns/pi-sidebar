@@ -37,15 +37,25 @@ export function readOpenCodeCredentials(runtime: OpenCodeRuntime): readonly Open
     if (file !== ":memory:" && !existsSync(file)) return [{ kind: "missing" }];
     db = new sqlite.DatabaseSync(file, { readOnly: true });
     db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 0;");
-    const rows = db.prepare(
-      "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id IN ('opencode-go', 'opencode') AND active = 1 ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END, time_updated DESC, id DESC",
-    ).all();
+    // Select IDs before projecting credential values so older rows' payloads are never evaluated (SEC-6).
+    const rows = db.prepare(`
+      SELECT integration_id, value FROM credential
+      WHERE integration_id IN ('opencode-go', 'opencode') AND active = 1
+        AND id IN (
+          SELECT id FROM (
+            SELECT id FROM credential WHERE integration_id = 'opencode-go' AND active = 1
+            ORDER BY time_updated DESC, id DESC LIMIT 1
+          )
+          UNION ALL
+          SELECT id FROM (
+            SELECT id FROM credential WHERE integration_id = 'opencode' AND active = 1
+            ORDER BY time_updated DESC, id DESC LIMIT 1
+          )
+        )
+      ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END
+    `).all();
     const results: OpenCodeCredentialResult[] = [];
-    const selected = new Set<string>();
     for (const row of rows) {
-      const integration = String(row.integration_id);
-      if (selected.has(integration)) continue;
-      selected.add(integration);
       try {
         results.push(typeof row.value === "string" ? extractOpenCodeCredential(JSON.parse(row.value)) : { kind: "error" });
       } catch {
@@ -72,6 +82,7 @@ export function extractOpenCodeCredential(raw: unknown): OpenCodeCredentialResul
   if (!oauth && raw.type !== "api" && raw.type !== "key" && raw.type !== "api_key") return { kind: "unsupported" };
   const token = oauth ? raw.access : raw.key;
   if (typeof token !== "string" || token.length === 0 || /[\r\n\0]/.test(token)) return { kind: "error" };
+  if (!oauth && token.trimStart().startsWith("!")) return { kind: "unsupported" };
   if (oauth && (typeof raw.expires !== "number" || !Number.isFinite(raw.expires) || raw.expires < 0)) return { kind: "error" };
   const metadata = raw.metadata;
   if (metadata !== undefined && !isRecord(metadata)) return { kind: "error" };

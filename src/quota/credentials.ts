@@ -109,10 +109,6 @@ export function resolveProviderCredentials(provider: QuotaProviderId, runtime: C
     if (!isRecord(entry)) { sawReadError = true; continue; }
     if (provider === "opencode") {
       if (entry.type !== "oauth" && entry.type !== "api_key") continue;
-      if (entry.type === "api_key" && typeof entry.key === "string" && entry.key.trimStart().startsWith("!")) {
-        sawUnsupported = true;
-        continue;
-      }
       openCode(extractOpenCodeCredential(entry));
     } else if (entry.type === "oauth") {
       if (provider === "copilot") {
@@ -163,7 +159,7 @@ export function resolveProviderCredentials(provider: QuotaProviderId, runtime: C
       break;
     }
     case "opencode": {
-      if (runtime.env.OPENCODE_API_KEY !== undefined) token(runtime.env.OPENCODE_API_KEY, undefined);
+      if (runtime.env.OPENCODE_API_KEY) token(runtime.env.OPENCODE_API_KEY, undefined);
       for (const result of readOpenCodeCredentials(runtime)) openCode(result);
       const raw = read(openCodeLegacyAuthPath(runtime));
       if (raw) for (const result of extractOpenCodeLegacyCredentials(raw)) openCode(result);

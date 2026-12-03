@@ -144,17 +144,34 @@ test("OpenCode SQLite selects each integration independently with Go first and s
   db.close();
 });
 
-test("OpenCode SQLite filters inactive payloads before evaluating the selected values", (t) => {
+test("OpenCode SQLite evaluates only the newest active payload per integration", (t) => {
   const runtime = fixture(t);
   const db = database(runtime);
-  insert(db, "active", { type: "key", key: TOKEN }, 1, 1, "opencode-go");
-  insert(db, "inactive", { type: "key", key: "unused" }, 0);
-  db.prepare("UPDATE credential SET value = ? WHERE active = 0").run("invalid JSON");
-  // A real SQLite view makes reading an inactive payload fail without mocking the reader (SEC-6).
-  db.exec("ALTER TABLE credential RENAME TO credential_rows; CREATE VIEW credential AS SELECT id, integration_id, label, active, CASE WHEN active = 1 THEN value ELSE json_extract(value, '$') END AS value, time_updated FROM credential_rows;");
-  assert.throws(() => db.prepare("SELECT value FROM credential WHERE active = 0").all());
+  insert(db, "selected", { type: "key", key: TOKEN }, 1, 2, "opencode-go");
+  insert(db, "older", { type: "key", key: "unused" }, 1, 1, "opencode-go");
+  insert(db, "inactive", { type: "key", key: "unused" }, 0, 3, "opencode-go");
+  db.prepare("UPDATE credential SET value = ? WHERE id <> 'selected'").run("invalid JSON");
+  // A real SQLite view makes reading an unselected payload fail (SEC-6).
+  db.exec("ALTER TABLE credential RENAME TO credential_rows; CREATE VIEW credential AS SELECT id, integration_id, label, active, CASE WHEN id = 'selected' THEN value ELSE json_extract(value, '$') END AS value, time_updated FROM credential_rows;");
+  assert.throws(() => db.prepare("SELECT value FROM credential WHERE id = 'older'").get());
+  assert.throws(() => db.prepare("SELECT value FROM credential WHERE id = 'inactive'").get());
   assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "ok", credential: { id: "opencode", token: TOKEN } }]);
   db.close();
+});
+
+test("OpenCode SQLite and legacy auth reject command keys without yielding a request candidate", (t) => {
+  const runtime = fixture(t);
+  const commandKey = { type: "api", key: " !cmd" };
+  const db = database(runtime);
+  insert(db, "command", commandKey, 1, 1, "opencode-go");
+  db.close();
+  const legacy = { opencode: commandKey };
+  writeFileSync(openCodeLegacyAuthPath(runtime), JSON.stringify(legacy), "utf8");
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "unsupported" }]);
+  assert.deepEqual(extractOpenCodeLegacyCredentials(legacy), [{ kind: "unsupported" }]);
+  assert.deepEqual(resolveProviderCredentials("opencode", runtime, NOW), {
+    candidates: [], sawExpired: false, sawUnsupported: true, sawReadError: false,
+  });
 });
 
 test("OpenCode SQLite occupies its source priority and an expired active row falls through to legacy", (t) => {

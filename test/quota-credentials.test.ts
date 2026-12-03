@@ -145,6 +145,15 @@ test("OpenCode priority is Pi aliases, environment, then legacy; command keys ar
   assert.ok(result.candidates.every((item) => !item.token.includes("!")));
 });
 
+test("OpenCode treats an empty environment key as missing and rejects header delimiters", (t) => {
+  const runtime = fixture(t);
+  for (const [key, sawReadError] of [["", false], ["bad\nkey", true]] as const) {
+    assert.deepEqual(resolveProviderCredentials("opencode", { ...runtime, env: { OPENCODE_API_KEY: key } }, NOW), {
+      candidates: [], sawExpired: false, sawUnsupported: false, sawReadError,
+    });
+  }
+});
+
 test("identical candidates dedupe but different account or organization context is preserved", (t) => {
   const runtime = fixture(t);
   write(join(runtime.agentDir, "auth.json"), { "openai-codex": { type: "oauth", access: LONG_TOKEN, expires: NOW + 1, accountId: "one" } });

@@ -468,6 +468,27 @@ test("visible quota fetches fixtures, agent_settled respects cooldown, and refre
   h.controller.shutdown(h.ctx);
 });
 
+test("quota refresh reports the server wait even when the retry date cannot be formatted", async () => {
+  for (const [retryAfter, message] of [
+    ["300", `retry at ${new Date(START + 300_000).toISOString()}`],
+    ["9000000000000", "retry later"],
+  ]) {
+    const h = harness("tui", async (url) => {
+      assert.equal(url, "https://api.anthropic.com/api/oauth/usage");
+      return new Response(null, { status: 429, headers: { "Retry-After": retryAfter } });
+    });
+    quotaFixture(h);
+    h.controller.start(h.ctx);
+    try {
+      await show(h);
+      assert.equal(h.controller.refreshQuota(), `sidebar: quota rate-limited · ${message}`);
+      assert.equal(h.quotaCalls.length, 1);
+    } finally {
+      h.controller.shutdown(h.ctx);
+    }
+  }
+});
+
 test("width zero aborts immediately in the layout frame and resumes only after the next frame", async () => {
   const h = harness("tui", async () => new Promise<Response>(() => {}));
   quotaFixture(h);

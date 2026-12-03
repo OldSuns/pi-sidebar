@@ -1,5 +1,5 @@
 import {
-  emptyQuotaState, QUOTA_PROVIDER_LABELS, type QuotaMode, type QuotaProviderId,
+  emptyQuotaState, QUOTA_PROVIDER_LABELS, type QuotaErrorCode, type QuotaMode, type QuotaProviderId,
   type QuotaProviderState, type QuotaProviderSuccess, type QuotaState,
 } from "../state/quota.ts";
 import { credentialExpired, resolveProviderCredentials, type CredentialRuntime } from "./credentials.ts";
@@ -37,6 +37,12 @@ interface ProviderEntry {
   retryAfterUntil?: number;
 }
 
+interface RetryAfterDeadline {
+  readonly until: number;
+  readonly code: QuotaErrorCode;
+  readonly status?: number;
+}
+
 interface Workflow {
   readonly controller: AbortController;
   readonly generation: number;
@@ -61,7 +67,7 @@ export class QuotaMonitor {
   private disposed = false;
   private generation = 0;
   private entries = new Map<QuotaProviderId, ProviderEntry>();
-  private retryAfterDeadlines = new Map<QuotaProviderId, number>();
+  private retryAfterDeadlines = new Map<QuotaProviderId, RetryAfterDeadline>();
   private workflows = new Map<QuotaProviderId, Workflow>();
   private queue: QuotaProviderId[] = [];
   private timer?: Timer;
@@ -189,13 +195,17 @@ export class QuotaMonitor {
   private initialize(): void {
     for (const id of this.providers) if (!this.entries.has(id)) {
       const now = this.now();
-      const deadline = this.retryAfterDeadlines.get(id);
-      const retryAfterUntil = deadline !== undefined && deadline > now ? deadline : undefined;
-      if (retryAfterUntil === undefined) this.retryAfterDeadlines.delete(id);
+      const saved = this.retryAfterDeadlines.get(id);
+      const retry = saved && saved.until > now ? saved : undefined;
+      if (!retry) this.retryAfterDeadlines.delete(id);
+      const identity = { id, label: QUOTA_PROVIDER_LABELS[id] };
+      const state: QuotaProviderState = retry ? {
+        ...identity, kind: "error", code: retry.code, retryAt: retry.until,
+        ...(retry.status === undefined ? {} : { status: retry.status }),
+      } : { ...identity, kind: "loading" };
       this.entries.set(id, {
-        state: { id, label: QUOTA_PROVIDER_LABELS[id], kind: "loading" }, failures: 0,
-        nextDue: Math.max(now, retryAfterUntil ?? 0), lastAttemptAt: -Infinity,
-        ...(retryAfterUntil === undefined ? {} : { retryAfterUntil }),
+        state, failures: 0, nextDue: retry?.until ?? now, lastAttemptAt: -Infinity,
+        ...(retry ? { retryAfterUntil: retry.until } : {}),
       });
     }
   }
@@ -339,7 +349,10 @@ export class QuotaMonitor {
     entry.finishedAt = this.now();
     if (result.retryAfterMs !== undefined) {
       entry.retryAfterUntil = entry.finishedAt + result.retryAfterMs;
-      this.retryAfterDeadlines.set(entry.state.id, entry.retryAfterUntil);
+      this.retryAfterDeadlines.set(entry.state.id, {
+        until: entry.retryAfterUntil, code: result.code,
+        ...(result.status === undefined ? {} : { status: result.status }),
+      });
     }
     entry.nextDue = Math.max(entry.finishedAt + this.delay(entry.failures), entry.retryAfterUntil ?? 0);
     entry.state = {

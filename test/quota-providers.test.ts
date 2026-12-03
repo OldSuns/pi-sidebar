@@ -220,6 +220,7 @@ test("Gemini groups only identical model, token type and reset time, selecting t
   assert.equal(parsed?.windows[4].resetsAt, NOW + 7_200_000);
   const clean = parseGeminiUsage({ buckets: [{ ...base, modelId: "gemini-\u001b[31mpro\u202e", tokenType: "\u2067REQ" }] });
   assert.equal(clean?.windows[0].label, "pro REQ");
+  assert.equal(parseGeminiUsage({ buckets: [{ modelId: "gemini-", remainingFraction: 0.5 }] })?.windows[0].label, "gemini-");
   assert.equal(parseGeminiUsage({ buckets: [{ ...base, remainingFraction: null }] }), undefined);
 });
 

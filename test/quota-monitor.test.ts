@@ -348,12 +348,21 @@ test("Retry-After survives interval changes, events, manual refresh and hide/re-
   assert.equal(h.info().retryAfterUntil, undefined);
 });
 
-test("429 and 503 Retry-After survive off/on and provider removal without reads while disabled", async (t) => {
+test("429 and 503 Retry-After restore errors without cached usage after off/on or provider removal", async (t) => {
   for (const status of [429, 503]) for (const transition of ["off", "remove"] as const) {
-    let ok = false;
+    let ok = true;
     const h = harness({ fetchImpl: async () => ok ? json(claude()) : json({}, status, { "retry-after": "300" }) });
     await h.activate();
-    assert.equal(h.info().code, status === 429 ? "rate-limited" : "http");
+    assert.equal(h.state().kind, "ok");
+    ok = false;
+    assert.deepEqual(h.monitor.refreshNow(), { status: "started", count: 1 });
+    await flush();
+    const failed = h.state();
+    assert.equal(failed.kind, "error");
+    assert.equal(failed.lastSuccess?.windows[0].usedPercent, 25);
+    const originalDeadline = START + 300_000;
+    const code = status === 429 ? "rate-limited" : "http";
+    assert.equal(h.info().retryAfterUntil, originalDeadline);
     if (transition === "off") h.monitor.setEnabled(false);
     else h.monitor.setProviders([]);
     assert.deepEqual(h.states.at(-1)?.providers, []);
@@ -365,22 +374,29 @@ test("429 and 503 Retry-After survive off/on and provider removal without reads 
       assert.equal(h.monitor.refreshNow().status, transition === "off" ? "off" : "empty");
       await h.clock.advance(100_000);
       assert.equal(reads.mock.callCount(), 0);
-      assert.equal(h.calls.length, 1);
+      assert.equal(h.calls.length, 2);
     } finally {
       reads.mock.restore();
       syncBuiltinESMExports();
     }
     if (transition === "off") h.monitor.setEnabled(true);
     else h.monitor.setProviders(["claude"]);
+    const restored = { id: "claude", label: "Claude", kind: "error", code, status, retryAt: originalDeadline };
+    assert.deepEqual(h.state(), restored);
     h.monitor.setIntervalSeconds(1);
+    assert.deepEqual(h.state(), restored);
     h.monitor.requestProvider("claude");
-    assert.equal(h.info().nextDueAt, START + 300_000);
-    assert.deepEqual(h.monitor.refreshNow(), { status: "rate-limited", retryAt: START + 300_000 });
+    assert.equal(h.monitor.statusInfo().inFlight, 0);
+    assert.deepEqual(h.info(), {
+      id: "claude", kind: "error", code, failures: 0,
+      retryAfterUntil: originalDeadline, nextDueAt: originalDeadline,
+    });
+    assert.deepEqual(h.monitor.refreshNow(), { status: "rate-limited", retryAt: originalDeadline });
     await h.clock.advance(199_999);
-    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls.length, 2);
     ok = true;
     await h.clock.advance(1);
-    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls.length, 3);
     assert.equal(h.state().kind, "ok");
     assert.equal(h.info().retryAfterUntil, undefined);
     h.monitor.dispose();
@@ -411,6 +427,7 @@ test("server deadlines that expire while off are discarded when entries are recr
   assert.equal(h.calls.length, 1);
   ok = true;
   h.monitor.setEnabled(true);
+  assert.equal(h.state().kind, "loading");
   assert.equal(h.info().retryAfterUntil, undefined);
   assert.equal(h.info().nextDueAt, h.clock.now);
   await h.clock.advance(0);
@@ -481,9 +498,10 @@ test("allowlist removal aborts only that provider and re-adding cannot accept it
   assert.equal(h.state().kind, "loading");
   await h.clock.advance(0);
   assert.equal(h.calls.length, 3);
-  removed.resolve(json({}, 401));
+  removed.resolve(json({}, 429, { "retry-after": "300" }));
   await flush();
   assert.equal(h.state().kind, "loading");
+  assert.equal(h.info().retryAfterUntil, undefined);
   assert.equal(h.monitor.statusInfo().inFlight, 2);
   assert.equal(h.calls[2].signal.aborted, false);
   replacement.resolve(json(claude()));

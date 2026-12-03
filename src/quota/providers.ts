@@ -272,7 +272,8 @@ export function parseGeminiUsage(raw: unknown): ParsedQuota | undefined {
     const used = percent((1 - remaining) * 100);
     const previous = grouped.get(key);
     if (previous && previous.usedPercent! >= used) continue;
-    const label = display(`${model.replace(/^gemini-/i, "")}${type ? ` ${type}` : ""}`, 36)!;
+    const base = model.replace(/^gemini-/i, "").trim() || model;
+    const label = display(`${base}${type ? ` ${type}` : ""}`, 36)!;
     grouped.set(key, window(previous?.id ?? `bucket-${grouped.size}`, label, used, resetsAt));
   }
   return grouped.size ? { windows: [...grouped.values()] } : undefined;

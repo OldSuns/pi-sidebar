@@ -734,7 +734,11 @@ export class SidebarController implements SidebarModel, SidebarActions {
       case "hidden": return "sidebar: quota paused while sidebar is hidden";
       case "empty": return "sidebar: no quota providers configured";
       case "in-progress": return "sidebar: quota refresh already in progress";
-      case "rate-limited": return `sidebar: quota rate-limited · retry at ${new Date(result.retryAt).toISOString()}`;
+      case "rate-limited": {
+        const retryAt = new Date(result.retryAt);
+        return Number.isFinite(retryAt.getTime()) ? `sidebar: quota rate-limited · retry at ${retryAt.toISOString()}`
+          : "sidebar: quota rate-limited · retry later";
+      }
       case "started": return `sidebar: quota refresh started for ${result.count} provider${result.count === 1 ? "" : "s"}`;
     }
   }
