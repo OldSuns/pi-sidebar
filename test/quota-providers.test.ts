@@ -24,8 +24,22 @@ test("unrelated Copilot JSON is an invalid response, not a missing plan", async 
   assert.deepEqual(await run("copilot", async () => json({ foo: "bar" })), { kind: "error", code: "invalid-response" });
 });
 
-function run(id: QuotaProviderId, fetchImpl: typeof fetch, signal = new AbortController().signal, extra: Partial<QuotaCredential> = {}) {
-  return fetchProvider({ id, token: SECRET, ...extra }, { fetchImpl, signal, now: () => NOW });
+async function run(id: QuotaProviderId, fetchImpl: typeof fetch, signal = new AbortController().signal, extra: Partial<QuotaCredential> = {}) {
+  const endpoints: Record<QuotaProviderId, readonly string[]> = {
+    claude: [CLAUDE_USAGE_URL], codex: [CODEX_USAGE_URL], copilot: [COPILOT_USAGE_URL],
+    gemini: [GEMINI_PROJECT_URL, GEMINI_QUOTA_URL], opencode: [OPENCODE_GO_USAGE_URL],
+  };
+  const unexpectedUrls: string[] = [];
+  const guardedFetch: typeof fetch = async (url, init) => {
+    if (!endpoints[id].includes(String(url))) {
+      unexpectedUrls.push(String(url));
+      throw new Error("unexpected quota endpoint");
+    }
+    return fetchImpl(url, init);
+  };
+  const result = await fetchProvider({ id, token: SECRET, ...extra }, { fetchImpl: guardedFetch, signal, now: () => NOW });
+  assert.deepEqual(unexpectedUrls, [], "unexpected URLs must fail outside the provider catch boundary");
+  return result;
 }
 
 test("all five HTTP adapters use fixed endpoints, intact tokens and redirect:error", async () => {
@@ -68,13 +82,17 @@ test("HTTP failures use typed outcomes and never return their response bodies", 
     assert.deepEqual(await run(id, async () => json({ error: SECRET }, 401)), { kind: "unauthorized" });
     assert.deepEqual(await run(id, async () => json({ error: SECRET }, 403)), id === "opencode" ? { kind: "no-plan" } : { kind: "error", code: "http", status: 403 });
     assert.deepEqual(await run(id, async () => json({ error: SECRET }, 503)), { kind: "error", code: "http", status: 503 });
+    assert.deepEqual(await run(id, async () => json({}, 503, { "retry-after": "300" })), { kind: "error", code: "http", status: 503, retryAfterMs: 300_000 });
+    assert.deepEqual(await run(id, async () => json({}, 503, { "retry-after": "invalid" })), { kind: "error", code: "http", status: 503 });
     assert.deepEqual(await run(id, async () => json({ error: SECRET }, 429, { "retry-after": "90" })), { kind: "error", code: "rate-limited", status: 429, retryAfterMs: 90_000 });
   }
   assert.deepEqual(await run("claude", async () => json({}, 429, { "retry-after": new Date(NOW + 120_000).toUTCString() })), { kind: "error", code: "rate-limited", status: 429, retryAfterMs: 120_000 });
   assert.deepEqual(await run("claude", async () => json({}, 429, { "retry-after": SECRET })), { kind: "error", code: "rate-limited", status: 429 });
-  assert.equal(parseRetryAfter("9999999", NOW), 1_800_000);
+  assert.equal(parseRetryAfter("3600", NOW), 3_600_000);
+  assert.equal(parseRetryAfter("9999999", NOW), 9_999_999_000);
+  assert.equal(parseRetryAfter(new Date(NOW + 3_600_000).toUTCString(), NOW), 3_600_000);
   assert.equal(parseRetryAfter(new Date(NOW - 1000).toUTCString(), NOW), 0);
-  for (const value of [null, "", "-1", "1.5", "tomorrow"]) assert.equal(parseRetryAfter(value, NOW), undefined);
+  for (const value of [null, "", "-1", "1.5", "tomorrow", "9".repeat(400)]) assert.equal(parseRetryAfter(value, NOW), undefined);
 });
 
 test("response limits count streamed UTF-8 bytes and reject malformed JSON", async () => {
@@ -203,6 +221,14 @@ test("Gemini groups only identical model, token type and reset time, selecting t
   const clean = parseGeminiUsage({ buckets: [{ ...base, modelId: "gemini-\u001b[31mpro\u202e", tokenType: "\u2067REQ" }] });
   assert.equal(clean?.windows[0].label, "pro REQ");
   assert.equal(parseGeminiUsage({ buckets: [{ ...base, remainingFraction: null }] }), undefined);
+});
+
+test("Copilot positive entitlements with missing or unusable counters are invalid responses", async () => {
+  for (const counters of [{}, { percent_remaining: null, remaining: "unknown" }, { percent_remaining: "invalid", remaining: null }]) {
+    const raw = { copilot_plan: "pro", quota_snapshots: { premium_interactions: { entitlement: 300, ...counters } } };
+    assert.equal(parseCopilotUsage(raw), undefined);
+    assert.deepEqual(await run("copilot", async () => json(raw)), { kind: "error", code: "invalid-response" });
+  }
 });
 
 test("Copilot models unlimited, count fallback, reset priority and ended subscriptions", async () => {

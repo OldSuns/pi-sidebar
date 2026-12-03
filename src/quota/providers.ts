@@ -125,9 +125,9 @@ async function send(request: QuotaRequest, credential: QuotaCredential, options:
     discard(response);
     if (response.status === 401) return { kind: "unauthorized" };
     if (response.status === 403 && credential.id === "opencode") return { kind: "no-plan" };
-    if (response.status === 429) {
+    if (response.status === 429 || response.status === 503) {
       const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"), options.now());
-      return { kind: "error", code: "rate-limited", status: 429, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+      return { kind: "error", code: response.status === 429 ? "rate-limited" : "http", status: response.status, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
     }
     return { kind: "error", code: "http", status: response.status };
   }
@@ -181,7 +181,7 @@ export function parseRetryAfter(value: string | null, now: number): number | und
   if (value === null || !value.trim()) return undefined;
   const text = value.trim();
   const delay = /^\d+$/.test(text) ? Number(text) * 1000 : /^[A-Za-z]{3},/.test(text) ? Date.parse(text) - now : Number.NaN;
-  return Number.isFinite(delay) ? Math.min(30 * 60_000, Math.max(0, delay)) : undefined;
+  return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
 /** External presentation strings lose terminal and bidi controls; secrets never use this helper. */
@@ -294,6 +294,6 @@ export function parseCopilotUsage(raw: unknown): ParsedQuota | "no-plan" | undef
   const entitlement = count(premium.entitlement);
   const left = count(premium.remaining);
   const used = remaining !== undefined ? 100 - remaining : entitlement !== undefined && entitlement > 0 && left !== undefined ? (1 - left / entitlement) * 100 : undefined;
-  if (used === undefined) return "no-plan";
+  if (used === undefined) return entitlement !== undefined && entitlement > 0 ? undefined : "no-plan";
   return withPlan([window("premium", "premium", used, resetsAt)], plan);
 }

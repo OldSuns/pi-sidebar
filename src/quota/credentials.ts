@@ -4,7 +4,7 @@ import type { QuotaProviderId } from "../state/quota.ts";
 import { isRecord } from "../util.ts";
 import {
   extractOpenCodeCredential, extractOpenCodeLegacyCredentials, openCodeLegacyAuthPath,
-  readOpenCodeCredential, type OpenCodeCredentialResult,
+  readOpenCodeCredentials, type OpenCodeCredentialResult,
 } from "./opencode.ts";
 
 export interface CredentialRuntime {
@@ -164,7 +164,7 @@ export function resolveProviderCredentials(provider: QuotaProviderId, runtime: C
     }
     case "opencode": {
       if (runtime.env.OPENCODE_API_KEY !== undefined) token(runtime.env.OPENCODE_API_KEY, undefined);
-      openCode(readOpenCodeCredential(runtime));
+      for (const result of readOpenCodeCredentials(runtime)) openCode(result);
       const raw = read(openCodeLegacyAuthPath(runtime));
       if (raw) for (const result of extractOpenCodeLegacyCredentials(raw)) openCode(result);
       break;

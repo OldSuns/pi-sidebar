@@ -804,7 +804,8 @@ try {
     }), "utf8");
     quotaFixtures = true;
     await enter("/sidebar quota on");
-    const used = await run("quota width 36 used", () => until("synthetic quota", (lines) => has("100% used")(lines) && has("no auth: Gemini")(lines)));
+    const used = await run("quota width 36 used", () => until("synthetic quota", (lines) =>
+      has("100% used")(lines) && has("no auth: Gemini")(lines) && has("OpenCode Go")(lines) && has("61% used")(lines) && quotaRequests.size === 4));
     if (quotaRequests.size !== 4) throw new Error(`expected four synthetic quota endpoints, got ${quotaRequests.size}`);
     await enter("/sidebar quota percent left");
     const left = await run("quota width 36 left", () => until("remaining quota", (lines) => has("58% left")(lines) && has("0% left")(lines)));

@@ -2,10 +2,11 @@ import {
   emptyQuotaState, QUOTA_PROVIDER_LABELS, type QuotaMode, type QuotaProviderId,
   type QuotaProviderState, type QuotaProviderSuccess, type QuotaState,
 } from "../state/quota.ts";
-import { resolveProviderCredentials, type CredentialRuntime } from "./credentials.ts";
+import { credentialExpired, resolveProviderCredentials, type CredentialRuntime } from "./credentials.ts";
 import { fetchProvider, type ProviderFetchResult } from "./providers.ts";
 
 type Timer = ReturnType<typeof setTimeout>;
+const MAX_TIMER_STEP_MS = 30 * 60_000;
 
 export interface QuotaMonitorOptions {
   readonly providers: readonly QuotaProviderId[];
@@ -60,6 +61,7 @@ export class QuotaMonitor {
   private disposed = false;
   private generation = 0;
   private entries = new Map<QuotaProviderId, ProviderEntry>();
+  private retryAfterDeadlines = new Map<QuotaProviderId, number>();
   private workflows = new Map<QuotaProviderId, Workflow>();
   private queue: QuotaProviderId[] = [];
   private timer?: Timer;
@@ -181,11 +183,20 @@ export class QuotaMonitor {
     this.enabled = false;
     this.cancelAll();
     this.entries.clear();
+    this.retryAfterDeadlines.clear();
   }
 
   private initialize(): void {
     for (const id of this.providers) if (!this.entries.has(id)) {
-      this.entries.set(id, { state: { id, label: QUOTA_PROVIDER_LABELS[id], kind: "loading" }, failures: 0, nextDue: this.now(), lastAttemptAt: -Infinity });
+      const now = this.now();
+      const deadline = this.retryAfterDeadlines.get(id);
+      const retryAfterUntil = deadline !== undefined && deadline > now ? deadline : undefined;
+      if (retryAfterUntil === undefined) this.retryAfterDeadlines.delete(id);
+      this.entries.set(id, {
+        state: { id, label: QUOTA_PROVIDER_LABELS[id], kind: "loading" }, failures: 0,
+        nextDue: Math.max(now, retryAfterUntil ?? 0), lastAttemptAt: -Infinity,
+        ...(retryAfterUntil === undefined ? {} : { retryAfterUntil }),
+      });
     }
   }
 
@@ -241,7 +252,7 @@ export class QuotaMonitor {
       for (const id of this.providers) if (!this.pending(id) && this.wakeAt(this.entries.get(id)!) <= now) this.queue.push(id);
       this.pump();
       this.schedule();
-    }, Math.max(0, Math.min(...due) - this.now()));
+    }, Math.min(MAX_TIMER_STEP_MS, Math.max(0, Math.min(...due) - this.now())));
     this.timer.unref?.();
   }
 
@@ -281,6 +292,7 @@ export class QuotaMonitor {
         return;
       }
       for (const credential of resolved.candidates) {
+        if (credentialExpired(credential, this.now())) continue;
         const result = await fetchProvider(credential, { fetchImpl: this.options.fetchImpl, signal: workflow.controller.signal, now: this.now });
         if (!this.current(id, workflow)) return;
         if (workflow.timedOut) { this.fail(entry, { kind: "error", code: "timeout" }); return; }
@@ -313,6 +325,7 @@ export class QuotaMonitor {
     entry.state = state;
     entry.failures = 0;
     entry.retryAfterUntil = undefined;
+    this.retryAfterDeadlines.delete(state.id);
     entry.finishedAt = this.now();
     entry.nextDue = entry.finishedAt + this.baseMs;
   }
@@ -324,7 +337,10 @@ export class QuotaMonitor {
   private fail(entry: ProviderEntry, result: Extract<ProviderFetchResult, { kind: "error" }>): void {
     entry.failures++;
     entry.finishedAt = this.now();
-    if (result.retryAfterMs !== undefined) entry.retryAfterUntil = entry.finishedAt + result.retryAfterMs;
+    if (result.retryAfterMs !== undefined) {
+      entry.retryAfterUntil = entry.finishedAt + result.retryAfterMs;
+      this.retryAfterDeadlines.set(entry.state.id, entry.retryAfterUntil);
+    }
     entry.nextDue = Math.max(entry.finishedAt + this.delay(entry.failures), entry.retryAfterUntil ?? 0);
     entry.state = {
       id: entry.state.id, label: entry.state.label, kind: "error", code: result.code,

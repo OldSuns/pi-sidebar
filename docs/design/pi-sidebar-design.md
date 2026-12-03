@@ -223,7 +223,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **SEC-3** 计费类型只用返回布尔值的 `isUsingOAuth`，不调用 `getApiKey*`；凭据读取仅限用户显式开启的 QUOTA（SEC-3a）。
 - **SEC-3a 配额认证与网络**：`panels.quota` 默认 false，关闭时零认证读取、零 SQLite 读取、零请求。开启且可见时先读 Pi OAuth，再读 Claude/Codex/Gemini CLI/GitHub Copilot 的原生登录文件；Copilot 只支持 github.com，使用 refresh 字段中的 GitHub token，不用代理 access token。凭据原文仅留内存，不截短、不刷新、不写回、不记录；拒绝 CR/LF/NUL，过期凭据跳过。端点固定为 HTTPS，禁重定向（`redirect: "error"`），流式响应限 256 KiB；原始异常、响应和路径不进入快照或错误日志。这些厂商端点未公开保证稳定。测试和截图必须隔离 home、agent、XDG、APPDATA/LOCALAPPDATA 及提供商路径/密钥环境变量，注入拒绝未知 URL 的 fetch，仅用合成凭据。
 - **SEC-4** git 命令有超时，同一时刻最多一个进程，会话关闭时中止正在运行的进程。
-- **SEC-6 OpenCode Go**：来源顺序为 Pi 的 `opencode-go`/`opencode`、`OPENCODE_API_KEY`、本地 SQLite、legacy auth。SQLite 只读并启用 `query_only`，查询限定 `integration_id = 'opencode'`，只解析 active=1 记录，按更新时间/id 倒序选择，不借用非活动账号；句柄总在 finally 关闭，模块不可用则降级。支持原生密钥与 OAuth，拒绝命令密钥、外部凭据及非官方服务器元数据；旧 Console 地址仅映射到固定官方端点。
+- **SEC-6 OpenCode Go**：来源顺序为 Pi 的 `opencode-go`/`opencode`、`OPENCODE_API_KEY`、本地 SQLite、legacy auth。SQLite 只读并启用 `query_only`，查询限定 `WHERE integration_id IN ('opencode-go', 'opencode') AND active = 1`，每个 integration 按更新时间/id 倒序只选首条，先尝试 `opencode-go`，过期或 HTTP 401 再尝试 `opencode`，不读取非活动账号。`PRAGMA busy_timeout = 0` 遇锁立即失败，不在 TUI 线程等待解锁；保留错误状态与 legacy 回退，句柄总在 finally 关闭，模块不可用则降级。支持原生密钥与 OAuth，拒绝命令密钥、外部凭据及非官方服务器元数据；旧 Console 地址仅映射到固定官方端点。
 - **ERR-1** 每个处理器各自 try/catch；上下文、用量、存储、成分、工具各自独立读取，一处出错不影响其他。
 - **ERR-2** 失败时停用侧栏并还原主窗口，不修补 Pi 的内部状态；错误只留最近 20 条，经 `/sidebar status` 查看。
 - **ERR-3** git 面板的异常各显示一行：`not a git repository`、`git: git not found`、`git: slow (retry in Ns)`、`git: unsafe repository`，其他错误显示 stderr 第一行。
@@ -237,7 +237,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **PERF-4 git**：事件驱动加防抖（运行中 ≥ 5 秒、空闲 500ms、`!` 命令后 1.5 秒）；可见且空闲时才轮询（默认 15 秒）；超时后超时时间翻倍到 10 秒、轮询间隔翻倍到 2 分钟，成功即恢复。
 - **PERF-5** 调色板只在主题或颜色模式变化时重算。
 - **PERF-6** 包裹后主区每行多一次合成，这是左右分栏的固有代价；侧栏每行只用一个盒子，28 宽下方的 `│ ` 由 `EdgeFiller` 一个盒子画。基准见 §7.3。
-- **PERF-7 配额**：单队列最多两个工作流、每提供商最多一个；8 秒总超时覆盖请求头、响应体、Gemini 两步和凭据回退。失败按提供商独立指数退避至最多 30 分钟，并遵守 `Retry-After`；重新显示不能绕过原等待时间。隐藏/关闭/卸载同步中止全部请求、清队列和 deadline，递增 generation 丢弃迟到结果。
+- **PERF-7 配额**：单队列最多两个工作流、每提供商最多一个；8 秒总超时覆盖请求头、响应体、Gemini 两步和凭据回退，候选凭据发送前再次检查过期。失败按提供商独立指数退避，本地退避最多 30 分钟；HTTP 429/503 的有效 `Retry-After` 完整保留，单次定时最多 30 分钟但不缩短服务器期限。同一 monitor 内隐藏/重显、关闭/开启、移除/重新加入提供商均不能绕过未到期的服务器等待。隐藏/关闭/卸载同步中止全部请求、清队列和请求 deadline，递增 generation 丢弃迟到结果；关闭时清空显示且零读取/请求，仅保留重试时间，卸载时一并清除。
 
 ### 4.11 测试与 CI
 

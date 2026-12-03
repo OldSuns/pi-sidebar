@@ -3,10 +3,12 @@ import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import type { CredentialRuntime } from "../src/quota/credentials.ts";
 import { QuotaMonitor, type QuotaMonitorOptions } from "../src/quota/monitor.ts";
-import { GEMINI_PROJECT_URL, GEMINI_QUOTA_URL } from "../src/quota/providers.ts";
+import { OPENCODE_GO_USAGE_URL, openCodeDbPath } from "../src/quota/opencode.ts";
+import { CLAUDE_USAGE_URL, CODEX_USAGE_URL, COPILOT_USAGE_URL, GEMINI_PROJECT_URL, GEMINI_QUOTA_URL } from "../src/quota/providers.ts";
 import { QUOTA_PROVIDERS, type QuotaProviderId, type QuotaState } from "../src/state/quota.ts";
 
 const START = 1_800_000_000_000;
@@ -16,10 +18,13 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 const claude = (resetsAt?: number) => ({ five_hour: { utilization: 25, ...(resetsAt === undefined ? {} : { resets_at: new Date(resetsAt).toISOString() }) } });
 const directories: string[] = [];
 const monitors: QuotaMonitor[] = [];
+const unexpectedUrls: string[] = [];
+const endpoints = new Set([CLAUDE_USAGE_URL, CODEX_USAGE_URL, COPILOT_USAGE_URL, GEMINI_PROJECT_URL, GEMINI_QUOTA_URL, OPENCODE_GO_USAGE_URL]);
 
 afterEach(() => {
   for (const monitor of monitors.splice(0)) monitor.dispose();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+  assert.deepEqual(unexpectedUrls.splice(0), [], "unexpected URLs must fail outside the provider catch boundary");
 });
 
 function save(path: string, value: unknown): void {
@@ -36,9 +41,11 @@ function deferred<T>() {
 /** Controllable timer hooks keep retry/deadline assertions independent of wall-clock time. */
 class Clock {
   now = START;
+  readonly delays: number[] = [];
   private sequence = 0;
   private timers = new Map<number, { at: number; callback: () => void }>();
   set = (callback: () => void, delay: number): ReturnType<typeof setTimeout> => {
+    this.delays.push(delay);
     const id = ++this.sequence;
     this.timers.set(id, { at: this.now + delay, callback });
     return { id, unref() {} } as unknown as ReturnType<typeof setTimeout>;
@@ -79,6 +86,10 @@ function harness(options: Partial<QuotaMonitorOptions> = {}, credentials = true)
   const states: QuotaState[] = [];
   const calls: { url: string; signal: AbortSignal; headers: Headers }[] = [];
   const fetchImpl: typeof fetch = async (url, init) => {
+    if (!endpoints.has(String(url))) {
+      unexpectedUrls.push(String(url));
+      throw new Error("unexpected quota endpoint");
+    }
     calls.push({ url: String(url), signal: init!.signal!, headers: new Headers(init?.headers) });
     return options.fetchImpl ? options.fetchImpl(url, init) : json(claude());
   };
@@ -252,6 +263,40 @@ test("HTTP 401 tries the next candidate; all 401 results expire without backoff"
   assert.equal(h.info().nextDueAt, START + 60_000);
 });
 
+test("a fallback credential expiring during the first request is skipped before dispatch", async () => {
+  const pending = deferred<Response>();
+  const h = harness({ fetchImpl: async () => pending.promise });
+  save(join(h.runtime.home, ".claude", ".credentials.json"), { claudeAiOauth: { accessToken: "native-fixture", expiresAt: START + 1000 } });
+  await h.activate();
+  await h.clock.advance(1000);
+  pending.resolve(json({}, 401));
+  await flush();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.state().kind, "expired");
+  assert.equal(h.monitor.statusInfo().inFlight, 0);
+});
+
+test("OpenCode SQLite Go authentication falls back to the active Console login only on 401", async () => {
+  const h = harness({ providers: ["opencode"], fetchImpl: async (_url, init) =>
+    new Headers(init?.headers).get("authorization") === "Bearer go" ? json({}, 401) : json({ usage: { rolling: { percent: 42 } } }) }, false);
+  const file = openCodeDbPath(h.runtime);
+  mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, label TEXT, active INTEGER, value TEXT, time_updated INTEGER)");
+    const insert = db.prepare("INSERT INTO credential VALUES (?, ?, '', 1, ?, ?)");
+    insert.run("go", "opencode-go", JSON.stringify({ type: "key", key: "go" }), 1);
+    insert.run("console", "opencode", JSON.stringify({ type: "key", key: "console" }), 2);
+  } finally {
+    db.close();
+  }
+  await h.activate();
+  assert.deepEqual(h.calls.map((call) => call.headers.get("authorization")), ["Bearer go", "Bearer console"]);
+  const state = h.state("opencode");
+  assert.equal(state.kind, "ok");
+  if (state.kind === "ok") assert.equal(state.windows[0].usedPercent, 42);
+});
+
 test("429, server failures and timeouts never switch candidates", async () => {
   for (const status of [429, 500, "timeout"] as const) {
     const h = harness({ fetchImpl: async () => status === "timeout" ? new Promise<Response>(() => {}) : json({}, status) });
@@ -303,6 +348,76 @@ test("Retry-After survives interval changes, events, manual refresh and hide/re-
   assert.equal(h.info().retryAfterUntil, undefined);
 });
 
+test("429 and 503 Retry-After survive off/on and provider removal without reads while disabled", async (t) => {
+  for (const status of [429, 503]) for (const transition of ["off", "remove"] as const) {
+    let ok = false;
+    const h = harness({ fetchImpl: async () => ok ? json(claude()) : json({}, status, { "retry-after": "300" }) });
+    await h.activate();
+    assert.equal(h.info().code, status === 429 ? "rate-limited" : "http");
+    if (transition === "off") h.monitor.setEnabled(false);
+    else h.monitor.setProviders([]);
+    assert.deepEqual(h.states.at(-1)?.providers, []);
+    assert.equal(h.clock.size, 0);
+    const reads = t.mock.method(fs, "readFileSync", () => { assert.fail("disabled credential read"); });
+    syncBuiltinESMExports();
+    try {
+      h.monitor.requestProvider("claude");
+      assert.equal(h.monitor.refreshNow().status, transition === "off" ? "off" : "empty");
+      await h.clock.advance(100_000);
+      assert.equal(reads.mock.callCount(), 0);
+      assert.equal(h.calls.length, 1);
+    } finally {
+      reads.mock.restore();
+      syncBuiltinESMExports();
+    }
+    if (transition === "off") h.monitor.setEnabled(true);
+    else h.monitor.setProviders(["claude"]);
+    h.monitor.setIntervalSeconds(1);
+    h.monitor.requestProvider("claude");
+    assert.equal(h.info().nextDueAt, START + 300_000);
+    assert.deepEqual(h.monitor.refreshNow(), { status: "rate-limited", retryAt: START + 300_000 });
+    await h.clock.advance(199_999);
+    assert.equal(h.calls.length, 1);
+    ok = true;
+    await h.clock.advance(1);
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.state().kind, "ok");
+    assert.equal(h.info().retryAfterUntil, undefined);
+    h.monitor.dispose();
+  }
+});
+
+test("long server waits use bounded timer steps without shortening the deadline", async () => {
+  const h = harness({ fetchImpl: async () => json({}, 503, { "retry-after": "3600" }) });
+  await h.activate();
+  assert.equal(h.info().nextDueAt, START + 3_600_000);
+  await h.clock.advance(1_800_000);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.info().retryAfterUntil, START + 3_600_000);
+  assert.deepEqual(h.monitor.refreshNow(), { status: "rate-limited", retryAt: START + 3_600_000 });
+  await h.clock.advance(1_799_999);
+  assert.equal(h.calls.length, 1);
+  await h.clock.advance(1);
+  assert.equal(h.calls.length, 2);
+  assert.ok(h.clock.delays.every((delay) => delay >= 0 && delay <= 1_800_000));
+});
+
+test("server deadlines that expire while off are discarded when entries are recreated", async () => {
+  let ok = false;
+  const h = harness({ fetchImpl: async () => ok ? json(claude()) : json({}, 429, { "retry-after": "300" }) });
+  await h.activate();
+  h.monitor.setEnabled(false);
+  await h.clock.advance(300_000);
+  assert.equal(h.calls.length, 1);
+  ok = true;
+  h.monitor.setEnabled(true);
+  assert.equal(h.info().retryAfterUntil, undefined);
+  assert.equal(h.info().nextDueAt, h.clock.now);
+  await h.clock.advance(0);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.state().kind, "ok");
+});
+
 test("manual refresh permits non-server retry while preserving failures and excludes rate-limited providers", async () => {
   const h = harness({ providers: ["claude", "codex"], fetchImpl: async (url) =>
     String(url).includes("anthropic") ? json({}, 429, { "retry-after": "300" }) : json({}, 500) });
@@ -352,8 +467,12 @@ test("reset-due refresh observes cooldown and ignores stale server reset timesta
 });
 
 test("allowlist removal aborts only that provider and re-adding cannot accept its old response", async () => {
-  const pending = deferred<Response>();
-  const h = harness({ providers: ["claude", "codex"], fetchImpl: async () => pending.promise });
+  const removed = deferred<Response>();
+  const replacement = deferred<Response>();
+  const codex = deferred<Response>();
+  let claudeRequests = 0;
+  const h = harness({ providers: ["claude", "codex"], fetchImpl: async (url) =>
+    (String(url) === CODEX_USAGE_URL ? codex : ++claudeRequests === 1 ? removed : replacement).promise });
   await h.activate();
   h.monitor.setProviders(["codex"]);
   assert.equal(h.calls[0].signal.aborted, true);
@@ -362,10 +481,22 @@ test("allowlist removal aborts only that provider and re-adding cannot accept it
   assert.equal(h.state().kind, "loading");
   await h.clock.advance(0);
   assert.equal(h.calls.length, 3);
-  pending.resolve(json({}, 401));
+  removed.resolve(json({}, 401));
+  await flush();
+  assert.equal(h.state().kind, "loading");
+  assert.equal(h.monitor.statusInfo().inFlight, 2);
+  assert.equal(h.calls[2].signal.aborted, false);
+  replacement.resolve(json(claude()));
+  await flush();
+  const state = h.state();
+  assert.equal(state.kind, "ok");
+  if (state.kind === "ok") assert.equal(state.windows[0].usedPercent, 25);
+  assert.equal(h.monitor.statusInfo().inFlight, 1);
+  codex.resolve(json({}, 401));
   await flush();
   assert.equal(h.monitor.statusInfo().inFlight, 0);
-  assert.equal(h.state().kind, "expired");
+  assert.equal(h.state().kind, "ok");
+  assert.equal(h.state("codex").kind, "expired");
 });
 
 test("missing, expired and unsupported credentials poll normally, while source errors back off", async () => {

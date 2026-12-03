@@ -27,28 +27,34 @@ export type OpenCodeCredentialResult =
   | { readonly kind: "ok"; readonly credential: QuotaCredential }
   | { readonly kind: "missing" | "unsupported" | "error" };
 
-/** OpenCode's own login only; no other provider or inactive account is read (SEC-6). */
-export function readOpenCodeCredential(runtime: OpenCodeRuntime): OpenCodeCredentialResult {
+/** Newest active login per integration, Go first; never read inactive accounts (SEC-6). */
+export function readOpenCodeCredentials(runtime: OpenCodeRuntime): readonly OpenCodeCredentialResult[] {
   let db: InstanceType<typeof import("node:sqlite").DatabaseSync> | undefined;
   try {
     const sqlite = process.getBuiltinModule?.("node:sqlite") as typeof import("node:sqlite") | undefined;
-    if (!sqlite) return { kind: "missing" };
+    if (!sqlite) return [{ kind: "missing" }];
     const file = openCodeDbPath(runtime);
-    if (file !== ":memory:" && !existsSync(file)) return { kind: "missing" };
+    if (file !== ":memory:" && !existsSync(file)) return [{ kind: "missing" }];
     db = new sqlite.DatabaseSync(file, { readOnly: true });
-    db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 1000;");
+    db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 0;");
     const rows = db.prepare(
-      "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id = 'opencode' ORDER BY active DESC, time_updated DESC, id DESC",
+      "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id IN ('opencode-go', 'opencode') AND active = 1 ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END, time_updated DESC, id DESC",
     ).all();
+    const results: OpenCodeCredentialResult[] = [];
+    const selected = new Set<string>();
     for (const row of rows) {
-      if (row.active !== 1) continue;
-      if (typeof row.value !== "string") return { kind: "error" };
-      const result = extractOpenCodeCredential(JSON.parse(row.value));
-      if (result.kind !== "missing") return result;
+      const integration = String(row.integration_id);
+      if (selected.has(integration)) continue;
+      selected.add(integration);
+      try {
+        results.push(typeof row.value === "string" ? extractOpenCodeCredential(JSON.parse(row.value)) : { kind: "error" });
+      } catch {
+        results.push({ kind: "error" });
+      }
     }
-    return { kind: "missing" };
+    return results.length ? results : [{ kind: "missing" }];
   } catch {
-    return { kind: "error" };
+    return [{ kind: "error" }];
   } finally {
     try {
       db?.close();

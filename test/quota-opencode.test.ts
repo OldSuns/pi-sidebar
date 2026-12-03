@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { resolveProviderCredentials, type CredentialRuntime } from "../src/quota/credentials.ts";
 import {
   extractOpenCodeCredential, extractOpenCodeLegacyCredentials, openCodeDataDir, openCodeDbPath,
-  openCodeLegacyAuthPath, openCodeUsageRequest, parseOpenCodeUsage, readOpenCodeCredential,
+  openCodeLegacyAuthPath, openCodeUsageRequest, parseOpenCodeUsage, readOpenCodeCredentials,
 } from "../src/quota/opencode.ts";
 
 const NOW = 1_800_000_000_000;
@@ -57,9 +57,9 @@ test("OpenCode SQLite reads the newest active own-provider row and leaves the da
   insert(db, "selected", { type: "oauth", access: TOKEN, expires: 0, metadata: { orgID: "org", server: "https://console.opencode.ai/console" } }, 1, 2);
   db.close();
   const before = readFileSync(openCodeDbPath(runtime));
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "ok", credential: { id: "opencode", token: TOKEN, orgId: "org" } });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "ok", credential: { id: "opencode", token: TOKEN, orgId: "org" } }]);
   assert.deepEqual(readFileSync(openCodeDbPath(runtime)), before);
-  const result = readOpenCodeCredential(runtime);
+  const [result] = readOpenCodeCredentials(runtime);
   if (result.kind !== "ok") assert.fail("expected an active login");
   assert.deepEqual(openCodeUsageRequest(result.credential), {
     url: "https://opencode.ai/zen/go/v1/usage",
@@ -71,40 +71,48 @@ test("OpenCode never substitutes an inactive account and breaks timestamp ties b
   const runtime = fixture(t);
   const db = database(runtime);
   insert(db, "inactive", { type: "key", key: "inactive" }, 0);
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "missing" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "missing" }]);
   insert(db, "a", { type: "key", key: "a" });
   insert(db, "b", { type: "key", key: "b" });
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "ok", credential: { id: "opencode", token: "b" } });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "ok", credential: { id: "opencode", token: "b" } }]);
   db.close();
 });
 
-test("OpenCode missing, malformed and locked databases remain distinct and reader handles close", (t) => {
+test("OpenCode missing, malformed and locked databases remain distinct and lock contention fails fast", (t) => {
   const runtime = fixture(t);
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "missing" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "missing" }]);
   mkdirSync(dirname(openCodeDbPath(runtime)), { recursive: true });
   writeFileSync(openCodeDbPath(runtime), "not a database", "utf8");
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "error" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "error" }]);
   rmSync(openCodeDbPath(runtime));
   const db = database(runtime);
   db.exec("BEGIN EXCLUSIVE");
-  try { assert.deepEqual(readOpenCodeCredential(runtime), { kind: "error" }); }
+  try {
+    const start = performance.now();
+    assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "error" }]);
+    assert.ok(performance.now() - start < 500, "locked reads must fail without the former one-second wait");
+    writeFileSync(openCodeLegacyAuthPath(runtime), JSON.stringify({ "opencode-go": { type: "api", key: "legacy" } }), "utf8");
+    const fallback = resolveProviderCredentials("opencode", runtime, NOW);
+    assert.equal(fallback.sawReadError, true);
+    assert.deepEqual(fallback.candidates.map((item) => item.token), ["legacy"]);
+  }
   finally { db.exec("ROLLBACK"); db.close(); }
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "missing" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "missing" }]);
 });
 
 test("OpenCode gracefully handles an unavailable SQLite builtin", (t) => {
   const runtime = fixture(t);
   t.mock.method(process, "getBuiltinModule", () => undefined);
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "missing" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "missing" }]);
 });
 
 test("OpenCode rejects unknown servers, malformed values and invalid expiries without exposing secrets", (t) => {
   const runtime = fixture(t);
   const db = database(runtime);
   insert(db, "active", { type: "key", key: TOKEN, metadata: { server: "https://untrusted.example" } });
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "unsupported" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "unsupported" }]);
   db.prepare("UPDATE credential SET value = ?").run("bad JSON " + TOKEN);
-  assert.deepEqual(readOpenCodeCredential(runtime), { kind: "error" });
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "error" }]);
   db.close();
   for (const server of ["https://opencode.ai.evil", "http://opencode.ai", "https://opencode.ai:8443", "https://user:pass@opencode.ai", "broken", 42]) {
     assert.deepEqual(extractOpenCodeCredential({ type: "key", key: TOKEN, metadata: { server } }), { kind: "unsupported" });
@@ -114,6 +122,39 @@ test("OpenCode rejects unknown servers, malformed values and invalid expiries wi
   }
   assert.deepEqual(extractOpenCodeCredential({ type: "external" }), { kind: "missing" });
   assert.deepEqual(extractOpenCodeCredential({ type: "oauth", access: "bad\nheader", expires: 0 }), { kind: "error" });
+});
+
+test("OpenCode SQLite selects each integration independently with Go first and skips expired Go", (t) => {
+  const runtime = fixture(t);
+  const db = database(runtime);
+  insert(db, "go", { type: "oauth", access: "go", expires: NOW + 1000 }, 1, 2, "opencode-go");
+  assert.deepEqual(resolveProviderCredentials("opencode", runtime, NOW).candidates.map((item) => item.token), ["go"]);
+  insert(db, "go-old", { type: "key", key: "go-old" }, 1, 1, "opencode-go");
+  insert(db, "go-inactive", { type: "key", key: "go-inactive" }, 0, 999, "opencode-go");
+  insert(db, "console", { type: "key", key: "console" }, 1, 100);
+  insert(db, "console-old", { type: "key", key: "console-old" }, 1, 99);
+  assert.deepEqual(resolveProviderCredentials("opencode", runtime, NOW).candidates.map((item) => item.token), ["go", "console"]);
+  const expired = resolveProviderCredentials("opencode", runtime, NOW + 1000);
+  assert.equal(expired.sawExpired, true);
+  assert.deepEqual(expired.candidates.map((item) => item.token), ["console"]);
+  db.prepare("UPDATE credential SET value = ? WHERE id = 'go'").run("invalid JSON");
+  const malformed = resolveProviderCredentials("opencode", runtime, NOW);
+  assert.equal(malformed.sawReadError, true);
+  assert.deepEqual(malformed.candidates.map((item) => item.token), ["console"]);
+  db.close();
+});
+
+test("OpenCode SQLite filters inactive payloads before evaluating the selected values", (t) => {
+  const runtime = fixture(t);
+  const db = database(runtime);
+  insert(db, "active", { type: "key", key: TOKEN }, 1, 1, "opencode-go");
+  insert(db, "inactive", { type: "key", key: "unused" }, 0);
+  db.prepare("UPDATE credential SET value = ? WHERE active = 0").run("invalid JSON");
+  // A real SQLite view makes reading an inactive payload fail without mocking the reader (SEC-6).
+  db.exec("ALTER TABLE credential RENAME TO credential_rows; CREATE VIEW credential AS SELECT id, integration_id, label, active, CASE WHEN active = 1 THEN value ELSE json_extract(value, '$') END AS value, time_updated FROM credential_rows;");
+  assert.throws(() => db.prepare("SELECT value FROM credential WHERE active = 0").all());
+  assert.deepEqual(readOpenCodeCredentials(runtime), [{ kind: "ok", credential: { id: "opencode", token: TOKEN } }]);
+  db.close();
 });
 
 test("OpenCode SQLite occupies its source priority and an expired active row falls through to legacy", (t) => {
