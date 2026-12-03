@@ -4,7 +4,7 @@
 
 `@oldsuns/pi-sidebar` is an extension for Pi's (`@earendil-works/pi-coding-agent`) fullscreen TUI. It puts a permanent sidebar to the right of the conversation with the session, context, usage, activity, git and tools. Fullscreen only; nothing is shown in regular mode.
 
-Layout: `src/host/` layout integration, `src/state/` data and snapshots, `src/ui/` rendering, `src/git/` read-only git, `scripts/` checks and preview tools, `docs/design/` the design document and screenshots.
+Layout: `src/host/` layout integration, `src/state/` data and snapshots, `src/quota/` credentials, provider adapters and quota scheduling, `src/ui/` rendering, `src/git/` read-only git, `scripts/` checks and preview tools, `docs/design/` the design document and screenshots.
 
 ## Hard rules
 
@@ -41,7 +41,8 @@ npm run bench             # timings of rendering and scans
 
 ## Safety
 
-- Never read credentials such as `~/.pi/agent/auth.json`; billing uses the boolean `isUsingOAuth` only.
+- Billing uses the boolean `isUsingOAuth` only. Production QUOTA is opt-in (`panels.quota: false` by default): under SEC-3a/SEC-6 it reads only approved local OAuth / OpenCode Go sources, keeps opaque tokens in memory, and never writes or refreshes credentials. Off means zero credential reads and requests.
+- Tests, previews and screenshots must never read real user credentials or hit real network endpoints. Use temporary home/agent/config/data directories, clear provider path/key overrides, and inject a fetch implementation that rejects all unexpected URLs; SQLite fixtures are temporary synthetic databases.
 - Never modify the user's Pi settings. Live tests use a temporary `PI_SIDEBAR_CONFIG` and an isolated `HOME`, `USERPROFILE` and `PI_CODING_AGENT_DIR`.
 - Git runs only the read-only commands and fixed flags listed under `SEC-1`, offline and without prompts.
 

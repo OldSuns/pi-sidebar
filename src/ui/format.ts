@@ -36,6 +36,11 @@ export function formatAge(ms: number): string {
   return hours % 24 > 0 ? `${days}d${hours % 24}h` : `${days}d`;
 }
 
+/** Keep the largest unit of an already formatted reset countdown (R-8). */
+export function shortAge(text: string): string {
+  return text.match(/^\d+[dhm]/)?.[0] ?? text;
+}
+
 /** Running clock, 0:42 or 1:02:03. */
 export function formatClock(ms: number): string {
   const total = Math.floor(Math.max(0, ms) / 1000);

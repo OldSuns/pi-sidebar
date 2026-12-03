@@ -9,7 +9,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { type Color, colorToRgb, parseColor, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { ColorMode, IconMode } from "../src/config.ts";
 import type { SidebarSnapshot } from "../src/state/snapshot.ts";
-import { box } from "../src/ui/frame.ts";
+import { box, section } from "../src/ui/frame.ts";
 import { glyphsFor } from "../src/ui/glyphs.ts";
 import { Palette } from "../src/ui/palette.ts";
 import { buildPanel, type Tier } from "../src/ui/panels.ts";
@@ -171,10 +171,62 @@ function asciiAndMono(): string[] {
   ]);
 }
 
+// ---- P4: quota states; synthetic data only, no credentials or network ----
+
+function quotaStates(): string[] {
+  const base = sampleSnapshot();
+  const now = base.clock;
+  const reset = now + (20 * 24 + 23) * 3_600_000;
+  const usage = sampleSnapshot({ quota: { mode: "active", providers: [
+    { id: "claude", label: "Claude", kind: "ok", plan: "Max", fetchedAt: now, windows: [
+      { id: "5h", label: "5h", usedPercent: 42, resetsAt: now + 2 * 3_600_000 + 13 * 60_000 },
+      { id: "7d", label: "7d", usedPercent: 74, resetsAt: now + (2 * 24 + 23) * 3_600_000 },
+    ] },
+    { id: "codex", label: "Codex", kind: "ok", plan: "Pro", fetchedAt: now, windows: [
+      { id: "review", label: "REVIEW", usedPercent: 15, resetsAt: reset },
+    ] },
+    { id: "gemini", label: "Gemini", kind: "missing" },
+    { id: "copilot", label: "Copilot", kind: "ok", plan: "Pro", fetchedAt: now, windows: [
+      { id: "premium", label: "PREMIUM", usedPercent: 100, resetsAt: reset },
+    ] },
+    { id: "opencode", label: "OpenCode Go", kind: "missing" },
+  ] } });
+  const states = sampleSnapshot({ quota: { mode: "active", providers: [
+    { id: "claude", label: "Claude", kind: "error", code: "timeout", lastSuccess: { fetchedAt: now - 120_000, windows: [] } },
+    { id: "codex", label: "Codex", kind: "expired" },
+    { id: "gemini", label: "Gemini", kind: "missing" },
+    { id: "copilot", label: "Copilot", kind: "ok", plan: "Business", fetchedAt: now, windows: [
+      { id: "premium", label: "PREMIUM", unlimited: true, resetsAt: reset },
+      { id: "extra", label: "EXTRA" },
+    ] },
+    { id: "opencode", label: "OpenCode Go", kind: "no-plan" },
+  ] } });
+  const draw = (snapshot: SidebarSnapshot, tier: Tier, caption: string, percent: "used" | "left", icons: IconMode = "unicode", colors: ColorMode = "mono") => {
+    const view = testView({ quotaPercent: percent, g: glyphsFor(icons, colors) });
+    const palette = new Palette(THEME, colors);
+    const width = tier === "compact" ? 28 : 36;
+    const inner = width - (tier === "compact" ? 2 : 1);
+    const panel = buildPanel("quota", snapshot, view, tier, tier === "compact" ? 26 : 31);
+    const rows = tier === "compact" ? section(panel.role, panel.title, panel.rows, inner, view.g) : box(panel.role, panel.title, panel.rows, inner, view.g);
+    const edge = tier === "compact" ? `${palette.paint(seg(view.g.edge, "sep"))} ` : " ";
+    return { caption, width, lines: rows.map((line) => edge + palette.paintLine(fit(line.segs, inner, view.g.ellipsis))) };
+  };
+  return [
+    ...sideBySide([draw(usage, "normal", "used · width 36 · mono", "used"), draw(usage, "compact", "used · width 28 · mono", "used")]),
+    "",
+    ...sideBySide([draw(usage, "normal", "left · width 36 · mono", "left"), draw(usage, "compact", "left · width 28 · mono", "left")]),
+    "",
+    ...sideBySide([draw(states, "normal", "states · width 36 · theme", "used", "unicode", "theme"), draw(states, "compact", "states · width 28 · mono", "used")]),
+    "",
+    ...sideBySide([draw(usage, "normal", "used · width 36 · ascii", "used", "ascii"), draw(usage, "compact", "left · width 28 · ascii", "left", "ascii")]),
+  ];
+}
+
 const PREVIEWS: Readonly<Record<string, { title: string; draw: () => string[] }>> = {
   P1: { title: "context states", draw: contextStates },
   P2: { title: "a low terminal", draw: lowTerminal },
   P3: { title: "ascii icons and mono colours", draw: asciiAndMono },
+  P4: { title: "quota states", draw: quotaStates },
 };
 
 const plain = (lines: string[]) => lines.map((line) => stripTerminalSequences(line).trimEnd()).join("\n");

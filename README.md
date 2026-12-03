@@ -6,11 +6,12 @@ A sidebar for [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent
 
 ## What it shows
 
-Seven panels, each with its own colour:
+Eight panels, each with its own colour:
 
 - **SESSION** — name, status (ready, working with run clock and turn, compacting, error), model, thinking level, provider, billing (subscription or metered).
 - **CONTEXT** — usage bar, tokens / window, growth during the current run, the auto-compact threshold while compaction is on, and a breakdown of the context by part: system prompt, tool declarations, messages, tool results, summaries, other, images.
 - **USAGE** — input, output, cache reads and hit rate, cost for the whole session; the same totals as Pi's footer. Hide cost with `/sidebar cost off` while keeping the other statistics.
+- **QUOTA** — subscription limits, used or remaining percentages, reset countdowns and sign-in status for Claude, Codex, Gemini, Copilot and OpenCode Go. Off by default; opt in with `/sidebar quota on`.
 - **ACTIVITY** — running and recent tools with arguments and times, the run's tools by outcome, last run length and turns, time to first token and output speed (a live `~` estimate while a reply streams) with the run's average, queued messages.
 - **GIT** — branch, upstream, ahead/behind, changed files with added and removed lines.
 - **TOOLS** — tools declared to the model against all tools, by origin (built-in, MCP, extensions).
@@ -36,15 +37,19 @@ Everything is a `/sidebar` command. Each one applies at once and is saved in `~/
 | Command | Effect |
 |---|---|
 | `/sidebar` · `on` · `off` · `toggle` | Show or remove the sidebar; `off` gives Pi its layout back |
-| `/sidebar status` | Mount state, width decision, git, errors |
+| `/sidebar status` | Mount state, width decision, quota, git, errors |
 | `/sidebar width auto\|28\|36` | Pick the width automatically, or keep one |
 | `/sidebar min-main <48-160>` | Narrowest conversation the sidebar may leave (default 64) |
-| `/sidebar panel <usage\|activity\|git\|tools\|workspace> on\|off` | Show or hide a lower panel |
+| `/sidebar panel <usage\|quota\|activity\|git\|tools\|workspace> on\|off` | Show or hide a lower panel |
 | `/sidebar fold\|unfold <panel\|all>` | Fold a panel to its title line |
 | `/sidebar breakdown on\|off` | The context breakdown under the CONTEXT bar |
 | `/sidebar cost on\|off` | Show or hide cost in USAGE, including its folded summary (default on) |
 | `/sidebar git on\|off` · `git files <0-10>` | The GIT panel; files are listed at width 36 |
-| `/sidebar colors theme\|vivid\|mono` | Colours from the theme, fixed vivid colours, or none (`NO_COLOR` forces mono). Where a theme's colours are too alike to tell the panels apart, as in Pi's built-in themes, `theme` keeps seven distinct hues at the theme's lightness |
+| `/sidebar quota on\|off` | Opt in to quota reads, or stop all quota reads and requests (default off) |
+| `/sidebar quota interval <1m\|3m\|5m\|10m\|30m>` | Periodic quota check interval (default 10m) |
+| `/sidebar quota refresh` | Refresh visible quota; respects server Retry-After |
+| `/sidebar quota percent used\|left` | Show consumed or remaining quota (default used) |
+| `/sidebar colors theme\|vivid\|mono` | Colours from the theme, fixed vivid colours, or none (`NO_COLOR` forces mono). Where a theme's colours are too alike to tell the panels apart, as in Pi's built-in themes, `theme` keeps eight distinct hues at the theme's lightness |
 | `/sidebar icons unicode\|ascii` | Plain ASCII for terminals that draw some symbols double-width |
 | `/sidebar reset` | Back to the defaults |
 
@@ -65,11 +70,12 @@ The sidebar never takes keyboard focus, and selecting text elsewhere works as be
   "enabled": true,
   "width": "auto",              // "auto" | 28 | 36
   "minMainWidth": 64,
-  "panels": { "usage": true, "activity": true, "git": true, "tools": true, "workspace": true },
+  "panels": { "usage": true, "quota": false, "activity": true, "git": true, "tools": true, "workspace": true },
   "folded": [],                 // panel names, e.g. ["git"]
   "contextBreakdown": true,
   "showCost": true,             // false: hide cost in USAGE; keep token counts and hit rate
   "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0: no polling
+  "quota": { "intervalSeconds": 600, "percent": "used", "providers": ["claude", "codex", "gemini", "copilot", "opencode"] },
   "colors": "theme",            // "theme" | "vivid" | "mono"
   "icons": "unicode",           // "unicode" | "ascii"
   "contextWarnPercent": 70,
@@ -94,6 +100,14 @@ A multi-column layout costs pi-tui some work per frame: it merges every box narr
 ## Git
 
 The GIT panel runs only `git status --porcelain=v2` and `git diff --numstat`, one process at a time, with a timeout, while the panel is on screen. Optional locks, the fsmonitor hook, external diff programs and textconv stay off. Clean and smudge filters a repository configures (such as git-lfs) can still run during `git status`, as with shell prompts that show git state; `/sidebar git off` stops all git processes.
+
+## Quota
+
+QUOTA is opt-in: `/sidebar quota on` reads local credentials for Claude, Codex, Gemini CLI, GitHub Copilot (github.com only) and OpenCode Go. Pi credentials take priority, followed by the provider's local login; OpenCode Go also accepts its API key environment variable, active read-only SQLite login and legacy auth file. Credentials stay as opaque strings in memory: the extension never refreshes tokens or writes authentication files. With quota off there are zero credential reads, SQLite reads or requests; hiding the sidebar immediately aborts requests and pauses checks.
+
+While visible, quota refreshes after the current provider's agent run (30-second cooldown), when a reported reset is due, and periodically. Interval presets are 1m, 3m, 5m, 10m and 30m; the default is 10m. Requests use fixed vendor endpoints, `redirect: "error"`, a 256 KiB response limit and an eight-second deadline. Failures back off independently, and manual refresh never bypasses server Retry-After. These vendor endpoints are undocumented and may change; failures show a status and the age of the last successful result.
+
+`/sidebar quota percent left` switches both the numbers and bar fill to remaining quota; warning colours still follow consumption. Long reset countdowns wrap at width 28 so percentages remain readable. Missing logins collapse into one quiet line. Screenshots use temporary synthetic credentials and a fetch harness that rejects every unexpected URL, never live accounts or vendor APIs.
 
 ## Development
 

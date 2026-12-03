@@ -1,15 +1,15 @@
 # Pi Sidebar 设计文档
 
 - 包：`@oldsuns/pi-sidebar` 1.0.4；宿主 Pi 1.4.0（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-tui`），只支持 fullscreen TUI。
-- 状态：功能完成，自动化检查全部通过；剩余手工验证见 §7.2。更新于 2026-10-29。
+- 状态：功能完成，自动化检查全部通过；剩余手工验证见 §7.2。更新于 2026-12-03。
 - 证据：`PKG` = `<pi 安装目录>/node_modules/@earendil-works/pi-coding-agent/`，`TUI` = 同目录下的 `@earendil-works/pi-tui/`。**推断** = 读源码得出、没有运行验证。
 
 ## 0. 摘要
 
-1. **做什么**：fullscreen 模式下，在 Pi 主界面右侧放一个常驻侧栏，显示会话、上下文占用与成分、token 与费用、运行活动、git 状态和工具。
+1. **做什么**：fullscreen 模式下，在 Pi 主界面右侧放一个常驻侧栏，显示会话、上下文占用与成分、token 与费用、可选订阅配额、运行活动、git 状态和工具。
 2. **硬约束：主窗口行为不变。** 唯一的变化是可用宽度少了侧栏的列数。不替换或装饰编辑器、footer、header；不修补滚动、搜索、选区、复制、鼠标路由；不弹浮层；不注册快捷键；不抢键盘焦点；不写会话。`npm run rules` 在 CI 中拦截违反规则的调用。
 3. **怎么做**：把 Pi 的 fullscreen 布局根原样放进 `HStack` 左格，右边放 36 和 28 两个侧栏格，每帧只让一个可见，再交给 `setLayoutRoot()`。
-4. **面板与操作**：固定区 SESSION、CONTEXT，滚动区 USAGE、ACTIVITY、GIT、TOOLS、WORKSPACE；每面板一种颜色。全部设置走 `/sidebar`，点标题折叠、点列表行展开。
+4. **面板与操作**：共八个面板，固定区 SESSION、CONTEXT，滚动区 USAGE、QUOTA、ACTIVITY、GIT、TOOLS、WORKSPACE；每面板一种颜色。QUOTA 默认关闭，`/sidebar quota on` 后才读取本地认证并查询配额；关闭时零读取、零请求。全部设置走 `/sidebar`，点标题折叠、点列表行展开。
 5. **代价**：读布局根要访问私有字段 `layoutRoot`（上游请求 #9238 以 NOT_PLANNED 关闭），Pi 挂载和切换模式时还会重设它。对策见 §3.2，CI 每次运行都带上最新 Pi。
 
 ## 1. 目标
@@ -93,7 +93,7 @@ TuiAltScreen.layoutRoot
 
 ```
 Pi events ─► controller handlers（同步、各自 try/catch）─► store: version++
-git monitor / ticker ──────────────────────────────────► store
+git / quota monitor / ticker ──────────────────────────► store
        ▼ 节流后的 requestRender（运行中 ≥ 200ms，空闲时下一个 tick）
 PanelsView.render(width) ─► 读快照，(version, width, settings, palette) 命中缓存
 mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展开状态 ─► render
@@ -140,8 +140,8 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 ### 4.2 生命周期
 
 - **LIFE-1** 工厂里只注册，不启动定时器、子进程或监听器，不读文件。
-- **LIFE-2** `session_start`：先停掉上一次的一切；非 tui 直接返回；读配置、全量建立快照、创建 git 监视、注册 HostProbe。
-- **LIFE-3** `session_shutdown`：幂等地卸载布局、停 git（中止进程）、停时钟、取消待发重绘、丢弃 ui 和主题引用、移除 HostProbe。
+- **LIFE-2** `session_start`：先停掉上一次的一切；非 tui 直接返回；读配置、全量建立快照、创建 git 监视，QUOTA 开启时创建配额监视，注册 HostProbe。配额请求只在侧栏可见后启动。
+- **LIFE-3** `session_shutdown`：幂等地卸载布局、停 git（中止进程）、同步中止配额请求并清除计时器、停时钟、取消待发重绘、丢弃 ui 和主题引用、移除 HostProbe。
 - **LIFE-4** 不在闭包里保存 `ctx`。
 - **LIFE-5** 时钟只在侧栏可见时运行：运行中或压缩中每秒一次，空闲时每 30 秒一次。
 
@@ -150,7 +150,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **HOST-1** 只允许一处私有访问：`host/layout-host.ts` 的 `tuiPort()` 里读 `tui.layoutRoot`，读前确认 `isViewportTUI(tui)` 且 `tui.mode === "fullscreen"`，读到的必须是 `VStack` 或 `HStack`。
 - **HOST-2** 不改写 `tui`、渲染器或任何 Pi 组件（含原型）的方法；不写终端；只继承 pi-tui 导出的公开类。
 - **HOST-3** owner 标记用 `Symbol.for`；卸载时只还原自己的包裹，残留包裹会被替换而不是再包一层。
-- **HOST-4** `setLayoutRoot` 只在渲染流程之外执行，宽度变化引起的 git 与时钟调整也推迟到帧之后。
+- **HOST-4** `setLayoutRoot` 只在渲染流程之外执行，宽度变化引起的 git、时钟调整及配额启用推迟到帧之后；宽度归零时立即同步中止配额请求，不能等下一帧。
 - **HOST-5** 60 秒内布局根被换成别的对象超过 5 次进入 `failed`；形状检查失败、`setLayoutRoot` 抛错一律 fail closed，`notify` 一次，原因见 `/sidebar status`。
 - **HOST-6** 侧栏内的 ScrollView 必须设 `primary: false`。
 
@@ -161,7 +161,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **R-3** 结果按 `(快照版本, 宽度, 设置版本, 调色板)` 缓存；主题切换时 `invalidate()` 并重算调色板。
 - **R-4 颜色**：一律经 `palette` 取得，再经 `theme.style` 输出。
   - `theme`：取主题 token；边框淡色 = `mixColors(面板色, borderMuted, 0.35, "srgb")`，进度条底槽同法 0.72（OKLCH 会把暖色混向偏蓝的 `borderMuted` 而偏红）。已用部分的末格用部分方块 `▏…▉`，这一格连同背景填底槽色，否则终端背景会在格子右侧露出来；`mono` 底槽是 `░` 图案，不设背景。
-  - 七个面板 token 都有颜色（OKHSL 饱和度 ≥ 0.25）且两两色相 ≥ 20° 时直接用（catppuccin mocha）；否则改用自带色相，饱和度与亮度取主题里有颜色的面板 token 的平均值（内置 dark、light 属于这种，F36）。
+  - 原七个面板 token 都有颜色（OKHSL 饱和度 ≥ 0.25）且两两色相间隔 ≥ 20° 时保留；排序后取最大环形色相间隙的中点给 QUOTA，饱和度与亮度取七个 token 平均值。中点到两端均须 ≥ 20°，否则全部改用八个自带色相，饱和度与亮度取主题里有颜色的面板 token 平均值（内置 dark、light 属于这种，F36）。
   - `vivid`：固定 RGB 色板，语义色取主题；浅色背景时改用同色相、饱和度 0.9、亮度 0.5。`mono`：只用 `text`、`muted`、`dim`、加粗和语义色，成分条改用图案；`NO_COLOR` 强制 mono。
 - **R-5 符号**：只用单列宽符号；成分明细的图例用 `■`（`█` 占满整格，相邻图例会连成色柱）；`icons ascii` 全部换 ASCII 并关掉滚动条。
 - **R-6** render 整体 try/catch，出错只显示 `sidebar error (see /sidebar status)` 并记录。
@@ -189,6 +189,10 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **D-13 本次增量**：`agent_start` 记下基线，之后显示 `+N this run` 并把进度条末尾相应的格子染成强调色；切换会话、跳分支、压缩后重置。
 - **D-14 排队消息**：`input` 带 `streamingBehavior` 时置 true；`turn_start`、`turn_end`、`agent_settled` 以 `hasPendingMessages()` 为准。
 - **D-15 工具**：已启用取 `getActiveTools()`；总数取 `getAllTools()` 中 `exposure` 不是 `hidden` 的；来源按 `mcp__` 前缀或 `builtin:mcp`、`builtin:` 前缀、其余分为 mcp / builtin / ext。
+- **D-16 配额口径**：Claude 显示 5 小时、7 天及有数值的额外额度；Codex 显示主次窗口、代码审查和额外限额；Gemini 只合并模型、token 类型、重置时间均相同的桶并取较紧额度；Copilot 显示高级交互额度；OpenCode Go 显示 5 小时、7 天、30 天。无限额度显示 `unlimited`，缺失数字显示 `unavailable`，不得伪造 0%。
+- **D-17 配额状态**：模式分 `off`、`paused`、`active`；关闭清空缓存，隐藏保留最后状态但不读文件、不请求。提供商独立显示缺少认证、载入、过期、无计划、成功或结构化错误；错误仅附 `last ok` 时间，不把旧值画成当前成功。缺少认证的提供商合并为一行；折叠摘要为成功数/总数并标注 `!N` 问题数。
+- **D-18 配额刷新**：当前模型的 `agent_settled` 触发对应提供商，间隔至少 30 秒；已报告的重置时间到期时检查，旧时间戳不得导致紧循环；周期兜底默认 600 秒，命令预设 60/180/300/600/1800 秒。HTTP 401 才尝试下一凭据，全部 401 显示过期；其他网络/限流/服务错误不切换来源。手动刷新可越过本地退避，仍遵守服务器 `Retry-After`。
+- **D-19 配额排版**：同一面板所有提供商共用标签、条长、百分比列宽；`used` 或 `left` 同时决定数字和填充比例，颜色始终按已消耗比例取 70% 警告、85% 危险（沿用配置阈值）。倒计时只取快照时钟，先用完整形式、再用最大单位短写；若仍不足 5 格条长，采用方案 A 换到下一行 `resets in ...`，到期显示 `resets now`，保留完整百分比。
 
 ### 4.6 交互
 
@@ -197,7 +201,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **UX-3** 每条命令用一行 `notify` 回显；参数无效回显用法，不改任何设置。
 - **UX-4** 手动关闭卸载并还原布局；窄屏自动隐藏只把宽度归零。
 - **UX-5** regular 模式不自动提示，只在执行 `/sidebar on` 时说明原因。
-- **UX-6** `/sidebar status` 输出模式、挂载状态、隐藏原因、宽度、颜色、面板与折叠、成分来源、USAGE 费用显示设置、git、宿主统计、配置路径和最近错误（§6.7）。
+- **UX-6** `/sidebar status` 输出模式、挂载状态、隐藏原因、宽度、颜色、面板与折叠、成分来源、USAGE 费用显示设置、配额模式/周期/口径/状态、git、宿主统计、配置路径和最近错误（§6.7）；配额诊断不含 token 或认证路径。
 
 ### 4.7 与其他扩展共存
 
@@ -216,11 +220,14 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 
 - **SEC-1 git 加固**：`pi.exec` 不能设环境变量，所以每次调用带固定参数 `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false`，`diff` 另加 `--no-ext-diff --no-textconv --no-color`；只执行 `status` 和 `diff`，不联网、不提示。遗留风险：仓库配置的 clean/smudge 过滤器在 `status` 时仍可能运行；`/sidebar git off` 后不启任何 git 进程。
 - **SEC-2** 分支名、文件名、会话名、模型名、工具名和参数等外部文本，显示前去掉终端序列和控制字符并合并成一行。
-- **SEC-3** 不读凭据，不调用 `getApiKey*`；计费类型只用返回布尔值的 `isUsingOAuth`。
+- **SEC-3** 计费类型只用返回布尔值的 `isUsingOAuth`，不调用 `getApiKey*`；凭据读取仅限用户显式开启的 QUOTA（SEC-3a）。
+- **SEC-3a 配额认证与网络**：`panels.quota` 默认 false，关闭时零认证读取、零 SQLite 读取、零请求。开启且可见时先读 Pi OAuth，再读 Claude/Codex/Gemini CLI/GitHub Copilot 的原生登录文件；Copilot 只支持 github.com，使用 refresh 字段中的 GitHub token，不用代理 access token。凭据原文仅留内存，不截短、不刷新、不写回、不记录；拒绝 CR/LF/NUL，过期凭据跳过。端点固定为 HTTPS，禁重定向（`redirect: "error"`），流式响应限 256 KiB；原始异常、响应和路径不进入快照或错误日志。这些厂商端点未公开保证稳定。测试和截图必须隔离 home、agent、XDG、APPDATA/LOCALAPPDATA 及提供商路径/密钥环境变量，注入拒绝未知 URL 的 fetch，仅用合成凭据。
 - **SEC-4** git 命令有超时，同一时刻最多一个进程，会话关闭时中止正在运行的进程。
+- **SEC-6 OpenCode Go**：来源顺序为 Pi 的 `opencode-go`/`opencode`、`OPENCODE_API_KEY`、本地 SQLite、legacy auth。SQLite 只读并启用 `query_only`，查询限定 `integration_id = 'opencode'`，只解析 active=1 记录，按更新时间/id 倒序选择，不借用非活动账号；句柄总在 finally 关闭，模块不可用则降级。支持原生密钥与 OAuth，拒绝命令密钥、外部凭据及非官方服务器元数据；旧 Console 地址仅映射到固定官方端点。
 - **ERR-1** 每个处理器各自 try/catch；上下文、用量、存储、成分、工具各自独立读取，一处出错不影响其他。
 - **ERR-2** 失败时停用侧栏并还原主窗口，不修补 Pi 的内部状态；错误只留最近 20 条，经 `/sidebar status` 查看。
 - **ERR-3** git 面板的异常各显示一行：`not a git repository`、`git: git not found`、`git: slow (retry in Ns)`、`git: unsafe repository`，其他错误显示 stderr 第一行。
+  配额只显示限流、超时、网络、HTTP、响应格式、认证读取或来源不支持等固定错误标签；超时与隐藏/关闭导致的取消分开，后者不写错误、不增加失败次数。
 
 ### 4.10 性能预算
 
@@ -230,11 +237,14 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **PERF-4 git**：事件驱动加防抖（运行中 ≥ 5 秒、空闲 500ms、`!` 命令后 1.5 秒）；可见且空闲时才轮询（默认 15 秒）；超时后超时时间翻倍到 10 秒、轮询间隔翻倍到 2 分钟，成功即恢复。
 - **PERF-5** 调色板只在主题或颜色模式变化时重算。
 - **PERF-6** 包裹后主区每行多一次合成，这是左右分栏的固有代价；侧栏每行只用一个盒子，28 宽下方的 `│ ` 由 `EdgeFiller` 一个盒子画。基准见 §7.3。
+- **PERF-7 配额**：单队列最多两个工作流、每提供商最多一个；8 秒总超时覆盖请求头、响应体、Gemini 两步和凭据回退。失败按提供商独立指数退避至最多 30 分钟，并遵守 `Retry-After`；重新显示不能绕过原等待时间。隐藏/关闭/卸载同步中止全部请求、清队列和 deadline，递增 generation 丢弃迟到结果。
 
 ### 4.11 测试与 CI
 
 - **TEST-1** 纯函数单测：宽度、配置、git 解析、用量、成分（与真实 `estimateTokens` 对照）、工具统计、活动（计数、取消、TTFT、流式估算、最终速度、平均）、上下文阈值、状态、格式、截断，各面板在两种宽度、两种符号、展开折叠下的渲染，三种主题下的取色。
+  配额覆盖 used/left、全状态、未知/无限额度、长标签和换行；八色色相间隔至少 20°；凭据只用临时合成文件、真实临时 SQLite，HTTP 只用隔离 fetch。
 - **TEST-2** controller 测试：假的 `pi`、`ctx` 和模拟时钟走完整运行；两种成分来源、读取失败隔离、点击的保存范围、git 关闭后不启进程、`session_shutdown` 后不再响应；扩展入口确认注册的事件与命令，且处理器都不返回值。
+  每个控制器注入临时凭据运行环境和默认拒绝网络的 fetch；验证关闭/隐藏零读取、同步取消、迟到结果、8 秒 deadline、并发上限、独立退避、401 回退、事件冷却和重置到期，不读取真实认证、不访问厂商网络。
 - **TEST-3** layout-host 用假端口加真实 `renderLayoutFrame`：挂载、宽度与滞回、Pi 重设根、模式切换、关闭恢复、冲突退让、嵌套、残留包裹、未知形状、低终端，以及每行一个盒子、`│ ` 画到底、每格都在消化滚轮量的 ScrollView 里。
 - **TEST-4** 鼠标：只有带动作的行接管按下，单击执行一次，双击第二下不执行，右键和滚轮不处理，不请求焦点。
 - **TEST-5** git 集成测试：临时仓库里验证提交前后、重命名、二进制、子目录、冲突排序、分离 HEAD、非仓库目录。
@@ -251,6 +261,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 | SESSION | 名称、READY / WORKING（转圈、轮次、计时）/ COMPACTING / ERROR、空闲时长、模型与思考级别、provider、计费类型 | D-6 |
 | CONTEXT | 进度条、百分比、tokens / window、本次增量、自动压缩阈值、成分（堆叠条、六类、图片） | D-1、D-2、D-11、D-13 |
 | USAGE | 输入、输出、缓存读取、命中率、费用（可隐藏） | D-3..D-5 |
+| QUOTA | Claude、Codex、Gemini、Copilot、OpenCode Go 配额与重置时间、认证和错误状态；默认关闭 | D-16..D-19、SEC-3a、SEC-6 |
 | ACTIVITY | 上次运行时长与轮数、运行中工具、最近工具（参数、耗时、结果，可展开，搜索写成 `pattern in path`）、工具计数、TTFT / TPS 与平均、排队消息 | D-12、D-12a、D-14 |
 | GIT | 分支、上游、ahead/behind、文件数与增删行、按状态计数、文件列表 | D-10 |
 | TOOLS | 已启用 / 全部，按来源分组，可展开 | D-15 |
@@ -265,6 +276,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 | SESSION | 名称；状态与计时；模型 + 思考级别 | 再加 provider + 计费类型 |
 | CONTEXT | 进度条 + 百分比；tokens / window + 增量；成分占比取整 | 增量带 `this run`；阈值行；接近阈值提示；成分占比保留一位小数 |
 | USAGE | `in` / `out` 一行；命中率与费用一行 | 四项各一行 |
+| QUOTA | 标签最多 8 列、缩进 1 列；短倒计时仍放不下时换到下一行，百分比完整保留 | 标签最多 10 列、缩进 2 列；按空间选择完整、短写或换行倒计时 |
 | ACTIVITY | 上次运行；最多 2 个工具不带参数；计数放不下用 `✓ ✗ ○`；TTFT/TPS 与 Avg | 最多 `recentTools` 个工具带参数；计数写全 |
 | GIT | `⎇ 分支  ↑1`；`N changed ▸  +a −r`，点开才列文件 | 加上游名、按状态计数、前 `git.maxFiles` 个文件 |
 | TOOLS | `7 / 23  ▸ names`；来源分组 | `Active 7 / 23  ▸ names`；来源分组 |
@@ -280,10 +292,13 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 | `/sidebar status` | 诊断（§6.7） |
 | `/sidebar width auto\|28\|36` | 自动选择，或固定 |
 | `/sidebar min-main <48–160>` | 主区最小宽度 |
-| `/sidebar panel <usage\|activity\|git\|tools\|workspace> on\|off` | 显示或隐藏滚动区面板 |
+| `/sidebar panel <usage\|quota\|activity\|git\|tools\|workspace> on\|off` | 显示或隐藏滚动区面板 |
 | `/sidebar fold\|unfold <panel\|all>` · `breakdown on\|off` | 折叠展开；成分明细（与点击相同） |
 | `/sidebar cost on\|off` | 显示或隐藏 USAGE 的费用（含折叠摘要），其余用量统计保留；默认 on |
 | `/sidebar git on\|off` · `git files <0–10>` | 同 `panel git`；关闭后不启 git。files 只影响 36 宽 |
+| `/sidebar quota on\|off` | 开启或关闭配额读取，默认 off；关闭立即取消请求 |
+| `/sidebar quota interval <1m\|3m\|5m\|10m\|30m>` | 周期检查间隔，默认 10m |
+| `/sidebar quota refresh` · `quota percent used\|left` | 可见时手动刷新，遵守 Retry-After；切换已用/剩余百分比 |
 | `/sidebar colors theme\|vivid\|mono` · `icons unicode\|ascii` | 颜色模式；符号风格 |
 | `/sidebar reset` · `dump` | 恢复默认并回显被重置项；把当前屏幕写到临时目录（调试） |
 
@@ -294,11 +309,12 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
   "enabled": true,
   "width": "auto",              // "auto" | 28 | 36
   "minMainWidth": 64,           // 主区低于它就降档或隐藏；升档需再宽 4 列
-  "panels": { "usage": true, "activity": true, "git": true, "tools": true, "workspace": true },
+  "panels": { "usage": true, "quota": false, "activity": true, "git": true, "tools": true, "workspace": true },
   "folded": [],                 // 折叠的面板，例如 ["git"]
   "contextBreakdown": true,
   "showCost": true,             // false：隐藏 USAGE 费用，保留 token 与命中率
   "git": { "maxFiles": 3, "pollSeconds": 15 },   // pollSeconds 0：不轮询
+  "quota": { "intervalSeconds": 600, "percent": "used", "providers": ["claude", "codex", "gemini", "copilot", "opencode"] },
   "colors": "theme",            // "theme" | "vivid" | "mono"；NO_COLOR 强制 mono
   "icons": "unicode",           // "unicode" | "ascii"
   "contextWarnPercent": 70,
@@ -312,8 +328,9 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 
 ### 6.0 图从哪里来
 
-- 截图（`docs/design/preview/*.png`）由 `npm run screenshots` 从真实的 Pi 截取：Pi 的交互模式在虚拟终端里运行并加载本插件，模型按脚本回复（faux provider，带 TTFT 和流式速度）。home、agent 目录和项目都是临时的，不读写真实的 `~/.pi`，不联网；画面取自 pi-tui 自己的帧，再由 HTML 终端画出并存成 PNG。
+- 截图（`docs/design/preview/*.png`）由 `npm run screenshots` 从真实的 Pi 截取：Pi 的交互模式在虚拟终端里运行并加载本插件，模型按脚本回复（faux provider，带 TTFT 和流式速度）。home、agent、XDG、APPDATA/LOCALAPPDATA 和项目都在临时目录中，清除提供商路径与密钥覆盖；Pi 导入前安装拒绝未知 URL 的 fetch，不读写真实认证、不访问厂商网络。画面取自 pi-tui 自己的帧，再由离线 HTML 终端画出并存成 PNG；主题文件可取自已安装主题包。
 - 状态图（§6.6）另起一个隔离的 Pi 截每个状态：调模型窗口、压缩设置及脚本 provider 上报的 usage；百分比由 Pi 计算，面板仍是真实渲染。
+- 原有截图保持 QUOTA 默认关闭；配额图（§6.8）显式开启并使用合成登录和固定配额响应。PNG 先在临时目录生成，浏览器成功退出且文件存在才复制到文档目录。
 
 ```bash
 npm run screenshots        # mocha 全部截图（含 §6.6 的状态图），另加 Pi light 的全屏图
@@ -377,15 +394,22 @@ look     colors theme · icons unicode · theme catppuccin-tui-mocha
 panels   session, context, usage, activity, git, tools, workspace
 context  breakdown estimated from the last pre-provider transcript
 usage    cost shown
+quota    off (no credential reads or requests)
 git      ok · 9 changed · refreshed <1m ago (172 ms) · polls every 15s while visible and idle
 host     layout root wrapped (owner ok) · mounts 1 · remounts 0 · conflicts 0 · probe frames 63
 config   ~/.pi/agent/pi-sidebar.json
 errors   none
 ```
 
-`usage` 行以 `cost shown` 或 `cost hidden` 表示费用显示设置。
+`usage` 行以 `cost shown` 或 `cost hidden` 表示费用显示设置；`quota` 关闭时明确零读取/请求，开启时显示 active/paused、周期、used/left 和各提供商的固定状态标签，不含凭据或认证路径。
 
 隐藏或停用时第一行写明原因，例如 `· hidden (main would be 60 < 64 even at width 28)`、`· inactive (sidebar needs fullscreen mode)`、`· failed (layoutRoot shape changed; sidebar off, main window untouched)`。
+
+### 6.8 订阅配额：两种口径与窄屏换行
+
+![配额面板：36 列已用、36 列剩余、28 列重置时间换行](./preview/sidebar-quota-mocha.png)
+
+三个画面来自同一个真实 Pi 会话，依次执行 `quota on`、`quota percent left`、`quota percent used` 并缩到 96 列。临时 agent 目录写入四个合成登录，Gemini 留空；Pi 导入前安装的 fetch 仅返回四个固定配额端点的合成响应，其余 URL 一律拒绝。此图验证真实布局、适配器和渲染，不使用真实凭据或在线厂商 API。28 列的 PREMIUM 重置时间换行，`100% used` 完整保留。
 
 ## 7. 风险与验证
 
@@ -457,6 +481,8 @@ V1–V3 和 V11 检查"主窗口不变"，是发布硬门槛。实机指 Orca �
 | D7 | 每行只用一个盒子；任何位置的滚轮都不带动对话区 |
 | D8 | 文字预览由真实渲染器生成并在 CI 校验；截图从真实 Pi 截取（§6.0） |
 | D9 | 折叠与 Breakdown 保存，列表展开不保存：前者是布局偏好，后者是临时查看 |
+| D10 | QUOTA 默认关闭，显式开启才读本地认证；只读、不刷新、不写回，测试与截图使用隔离合成数据 |
+| D11 | 配额按提供商独立调度；隐藏同步取消；窄屏优先保留百分比，将重置时间换行 |
 
 ## 9. 下一步
 

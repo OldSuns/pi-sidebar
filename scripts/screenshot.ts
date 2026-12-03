@@ -64,7 +64,6 @@ const state = stateName === undefined ? undefined : STATES[stateName];
 if (stateName !== undefined && state === undefined) throw new Error(`unknown state "${stateName}"`);
 /** Thrown to stop a state run before the base images. */
 const captured = Symbol("state captured");
-const browserEnv = { ...process.env };
 
 // ---- an isolated home, set before any Pi module reads the environment ----
 
@@ -75,6 +74,10 @@ const project = join(home, "projects", "pi-sidebar");
 Object.assign(process.env, {
   HOME: home,
   USERPROFILE: home,
+  XDG_CONFIG_HOME: join(home, ".config"),
+  XDG_DATA_HOME: join(home, ".local", "share"),
+  APPDATA: join(home, "AppData", "Roaming"),
+  LOCALAPPDATA: join(home, "AppData", "Local"),
   PI_CODING_AGENT_DIR: agentDir,
   PI_OFFLINE: "1",
   PI_SKIP_VERSION_CHECK: "1",
@@ -84,6 +87,46 @@ Object.assign(process.env, {
   GIT_CONFIG_NOSYSTEM: "1",
 });
 delete process.env.PI_SIDEBAR_CONFIG;
+for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_DB", "OPENCODE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID"]) {
+  delete process.env[name];
+}
+const browserEnv = { ...process.env };
+
+/** Installed before Pi loads: only the quota shot can receive synthetic HTTP responses (SEC-3a). */
+let quotaFixtures = false;
+let quotaEpoch = 0;
+let blockedRequests = 0;
+const quotaRequests = new Set<string>();
+globalThis.fetch = async (input) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const reset = (ms: number) => new Date(quotaEpoch + ms).toISOString();
+  const day = 86_400_000;
+  const fixtures: Record<string, unknown> = {
+    "https://api.anthropic.com/api/oauth/usage": {
+      five_hour: { utilization: 42, resets_at: reset(2 * 3_600_000 + 14 * 60_000) },
+      seven_day: { utilization: 74, resets_at: reset(3 * day) },
+    },
+    "https://chatgpt.com/backend-api/wham/usage": {
+      plan_type: "Pro", code_review_rate_limit: { primary_window: { used_percent: 15, reset_at: (quotaEpoch + 21 * day) / 1000 } },
+    },
+    "https://api.github.com/copilot_internal/user": {
+      copilot_plan: "Pro", quota_snapshots: { premium_interactions: { percent_remaining: 0, reset_date: reset(21 * day) } },
+    },
+    "https://opencode.ai/zen/go/v1/usage": {
+      usage: {
+        rolling: { percent: 22, resetsAt: reset(4 * 3_600_000) },
+        weekly: { percent: 37, resetsAt: reset(6 * day) },
+        monthly: { percent: 61, resetsAt: reset(21 * day) },
+      },
+    },
+  };
+  if (quotaFixtures && Object.hasOwn(fixtures, url)) {
+    quotaRequests.add(url);
+    return new Response(JSON.stringify(fixtures[url]), { headers: { "content-type": "application/json" } });
+  }
+  blockedRequests++;
+  throw new Error("screenshots: blocked unexpected network call");
+};
 
 const pi = await import("@earendil-works/pi-coding-agent");
 const ai = await import("@earendil-works/pi-ai");
@@ -332,6 +375,11 @@ async function type(text: string): Promise<void> {
 }
 async function enter(text: string): Promise<void> {
   await type(text);
+  // Argument completion consumes Enter in Pi; dismiss it before submitting an exact command.
+  if (text.startsWith("/sidebar ")) {
+    terminal.send("\u001b");
+    await sleep(30);
+  }
   terminal.send("\r");
 }
 /** A click on the first cell showing `text` in the sidebar, as an SGR mouse report. */
@@ -574,16 +622,19 @@ function save(name: string, shots: Shot[], perRow?: number): void {
 /** Renders the saved pages with a headless browser, one PNG each. */
 function writeImages(): void {
   const browser = findBrowser();
+  console.log(`browser: ${basename(browser)}`);
   mkdirSync(outDir, { recursive: true });
   for (const { name, html, width, height } of pages) {
     const file = join(work, `${name}.html`);
     writeFileSync(file, html, "utf8");
-    const png = join(outDir, `${name}.png`);
+    const png = join(work, `${name}.png`);
     const result = spawnSync(
       browser,
       [
         "--headless=new",
         "--disable-gpu",
+        "--disable-background-networking",
+        "--host-resolver-rules=MAP * ~NOTFOUND",
         "--hide-scrollbars",
         "--no-first-run",
         `--user-data-dir=${join(work, "browser")}`,
@@ -591,10 +642,12 @@ function writeImages(): void {
         `--screenshot=${png}`,
         pathToFileURL(file).href,
       ],
-      { env: browserEnv, encoding: "utf8", timeout: 60_000 },
+      { env: browserEnv, encoding: "utf8", timeout: 60_000, windowsHide: true },
     );
-    if (!existsSync(png)) throw new Error(`${browser} wrote no ${png}: ${result.stderr || result.error?.message}`);
-    console.log(`wrote ${png} (${width}x${height})`);
+    if (result.status !== 0 || !existsSync(png)) throw new Error(`${browser} failed to write ${png}: ${result.stderr || result.error?.message}`);
+    const destination = join(outDir, `${name}.png`);
+    cpSync(png, destination);
+    console.log(`wrote ${destination} (${width}x${height})`);
   }
 }
 
@@ -739,6 +792,33 @@ try {
     { ...sidebar(idle), caption: "after the run" },
     { ...sidebar(clicked), caption: "CONTEXT, USAGE folded; lists opened" },
   ]);
+
+  if (!only || only.includes("sidebar-quota")) {
+    // Only temporary files are used; Gemini deliberately has no fixture (SEC-3a, TEST-2).
+    quotaEpoch = Date.now();
+    writeFileSync(join(agentDir, "auth.json"), JSON.stringify({
+      anthropic: { type: "oauth", access: "screenshots-claude", refresh: "screenshots-refresh", expires: quotaEpoch + 86_400_000 },
+      "openai-codex": { type: "oauth", access: "screenshots-codex", accountId: "screenshots-account", expires: quotaEpoch + 86_400_000 },
+      "github-copilot": { type: "oauth", refresh: "screenshots-copilot" },
+      "opencode-go": { type: "api_key", key: "screenshots-opencode" },
+    }), "utf8");
+    quotaFixtures = true;
+    await enter("/sidebar quota on");
+    const used = await run("quota width 36 used", () => until("synthetic quota", (lines) => has("100% used")(lines) && has("no auth: Gemini")(lines)));
+    if (quotaRequests.size !== 4) throw new Error(`expected four synthetic quota endpoints, got ${quotaRequests.size}`);
+    await enter("/sidebar quota percent left");
+    const left = await run("quota width 36 left", () => until("remaining quota", (lines) => has("58% left")(lines) && has("0% left")(lines)));
+    await enter("/sidebar quota percent used");
+    terminal.resize(NARROW_COLUMNS);
+    const wrapped = await run("quota width 28 wrapped reset", () => until("wrapped quota", (lines) => has("100% used")(lines) && has("resets in 20d23h")(lines) && has("no auth: Gemini")(lines)));
+    save("sidebar-quota", [
+      { ...sidebar(used, COLUMNS), caption: "width 36 · used" },
+      { ...sidebar(left, COLUMNS), caption: "width 36 · left" },
+      { lines: wrapped, from: NARROW_COLUMNS - 28, width: 28, look, caption: "width 28 · used (wrapped reset)" },
+    ]);
+    await enter("/sidebar quota off");
+    quotaFixtures = false;
+  }
 } catch (error) {
   if (error !== captured) {
     console.error(error);
@@ -746,6 +826,10 @@ try {
   }
 } finally {
   interactive.stop();
+  if (blockedRequests !== 0) {
+    console.error(`screenshots: blocked ${blockedRequests} unexpected network call(s)`);
+    process.exitCode = 1;
+  }
 }
 try {
   if (!process.exitCode && !state) writeImages();

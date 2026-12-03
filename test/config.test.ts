@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { changedSettings, configFileContent, defaultConfig, loadConfig, parseConfig, saveConfig } from "../src/config.ts";
+import { BODY_PANELS, changedSettings, configFileContent, defaultConfig, loadConfig, parseConfig, saveConfig } from "../src/config.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-sidebar-config-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -28,7 +28,7 @@ test("unknown keys are reported, bad values keep their defaults, numbers are cla
   });
   assert.equal(config.width, "auto");
   assert.equal(config.minMainWidth, 48);
-  assert.deepEqual(config.panels, { usage: true, activity: true, git: false, tools: true, workspace: true });
+  assert.deepEqual(config.panels, { usage: true, quota: false, activity: true, git: false, tools: true, workspace: true });
   assert.deepEqual(config.folded, ["git", "session"]);
   assert.equal(config.contextBreakdown, true);
   assert.deepEqual(config.git, { maxFiles: 10, pollSeconds: 0 });
@@ -89,6 +89,91 @@ test("the file holds only changed settings and keeps keys it does not know", () 
 
 test("defaults write an empty object", () => {
   assert.deepEqual(configFileContent(defaultConfig(), {}), {});
+});
+
+test("quota defaults are off with independent provider lists and a ten-minute interval", () => {
+  const first = defaultConfig();
+  assert.equal(first.panels.quota, false);
+  assert.deepEqual(first.quota, {
+    intervalSeconds: 600,
+    percent: "used",
+    providers: ["claude", "codex", "gemini", "copilot", "opencode"],
+  });
+  assert.deepEqual(BODY_PANELS, ["usage", "quota", "activity", "git", "tools", "workspace"]);
+  first.quota.providers.pop();
+  assert.equal(defaultConfig().quota.providers.length, 5);
+});
+
+test("quota accepts each percent mode, empty or ordered provider subsets, and folds", () => {
+  for (const percent of ["used", "left"]) {
+    for (const providers of [[], ["opencode", "claude", "copilot"]]) {
+      const result = parseConfig({ panels: { quota: true }, folded: ["quota"], quota: { intervalSeconds: 125, percent, providers } });
+      assert.equal(result.config.panels.quota, true);
+      assert.deepEqual(result.config.folded, ["quota"]);
+      assert.deepEqual(result.config.quota, { intervalSeconds: 125, percent, providers });
+      assert.deepEqual(result.warnings, []);
+    }
+  }
+});
+
+test("quota interval is clamped and rounded; invalid values retain the default", () => {
+  for (const [input, expected] of [[0, 60], [59, 60], [60, 60], [1800, 1800], [1801, 1800], [61.7, 62]]) {
+    const result = parseConfig({ quota: { intervalSeconds: input } });
+    assert.equal(result.config.quota.intervalSeconds, expected);
+    assert.equal(result.warnings.length, input === expected ? 0 : 1);
+  }
+  for (const intervalSeconds of ["600", null, [], {}, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const result = parseConfig({ quota: { intervalSeconds } });
+    assert.equal(result.config.quota.intervalSeconds, 600);
+    assert.deepEqual(result.warnings, ["quota.intervalSeconds must be a number"]);
+  }
+});
+
+test("quota rejects invalid shapes and choices and reports nested unknown keys", () => {
+  for (const quota of [null, false, "off", []]) {
+    const result = parseConfig({ quota });
+    assert.deepEqual(result.config.quota, defaultConfig().quota);
+    assert.deepEqual(result.warnings, ["quota must be an object"]);
+  }
+  for (const percent of ["remaining", "USED", null, 0, []]) {
+    const result = parseConfig({ quota: { percent } });
+    assert.equal(result.config.quota.percent, "used");
+    assert.deepEqual(result.warnings, ['quota.percent must be "used", "left"']);
+  }
+  for (const providers of [null, "claude", false, {}]) {
+    const result = parseConfig({ quota: { providers } });
+    assert.deepEqual(result.config.quota.providers, defaultConfig().quota.providers);
+    assert.deepEqual(result.warnings, ["quota.providers must be a list of provider names"]);
+  }
+  const result = parseConfig({ quota: { providers: ["codex", "unknown", "claude", "codex", 7, null, {}], future: true } });
+  assert.deepEqual(result.config.quota.providers, ["codex", "claude"]);
+  assert.deepEqual(result.warnings, [
+    'unknown key "quota.future" ignored',
+    'quota.providers: unknown provider "unknown" ignored',
+    "quota.providers: unknown provider 7 ignored",
+    "quota.providers: unknown provider null ignored",
+    "quota.providers: unknown provider {} ignored",
+  ]);
+});
+
+test("quota saves only changed fields, preserves unknown keys, and resets known fields", () => {
+  const file = join(dir, "quota.json");
+  writeFileSync(file, JSON.stringify({ quota: { future: { enabled: true }, intervalSeconds: 600 } }), "utf8");
+  const config = defaultConfig();
+  config.panels.quota = true;
+  config.quota = { intervalSeconds: 180, percent: "left", providers: ["opencode", "codex"] };
+  saveConfig(config, file);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    panels: { quota: true },
+    quota: { future: { enabled: true }, intervalSeconds: 180, percent: "left", providers: ["opencode", "codex"] },
+  });
+  assert.deepEqual(loadConfig(file).config, config);
+  assert.deepEqual(changedSettings(config), ["panels.quota", "quota.intervalSeconds", "quota.percent", "quota.providers"]);
+  config.quota = { ...defaultConfig().quota, providers: [] };
+  assert.deepEqual(configFileContent(config, {}), { panels: { quota: true }, quota: { providers: [] } });
+  saveConfig(defaultConfig(), file);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { quota: { future: { enabled: true } } });
+  assert.deepEqual(loadConfig(file).config, defaultConfig());
 });
 
 test("a file that is not valid JSON is never overwritten", () => {

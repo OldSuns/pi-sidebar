@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { estimateTokens, type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { registerSidebarCommand } from "./commands.ts";
 import { SidebarController } from "./controller.ts";
@@ -13,6 +14,7 @@ export default function piSidebar(pi: ExtensionAPI): void {
     // PI_SIDEBAR_CONFIG points the settings elsewhere, e.g. to keep test runs away from the real file.
     configFile: process.env.PI_SIDEBAR_CONFIG || join(getAgentDir(), "pi-sidebar.json"),
     estimateTokens: (message) => estimateTokens(message as Parameters<typeof estimateTokens>[0]),
+    quotaRuntime: { home: homedir(), agentDir: getAgentDir(), env: process.env, platform: process.platform, fetchImpl: globalThis.fetch },
   });
 
   pi.on("session_start", (_event, ctx) => sidebar.start(ctx));

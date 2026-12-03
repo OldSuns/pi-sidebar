@@ -2,6 +2,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { PanelName } from "../config.ts";
 import { average, MAX_RECENT_TOOLS } from "../state/activity.ts";
 import { partCells } from "../state/composition.ts";
+import type { QuotaPercentMode, QuotaProviderState } from "../state/quota.ts";
 import {
   type AgentStatus,
   type Composition,
@@ -14,11 +15,12 @@ import {
   type ToolCounts,
   type ToolRun,
 } from "../state/snapshot.ts";
-import { formatAge, formatClock, formatCost, formatDuration, formatPercent, formatTokens } from "./format.ts";
+import { cleanText } from "../util.ts";
+import { formatAge, formatClock, formatCost, formatDuration, formatPercent, formatTokens, shortAge } from "./format.ts";
 import type { Glyphs } from "./glyphs.ts";
 import type { PanelRole, Role } from "./palette.ts";
 import { type Row, row, type ToggleKey, toggleAction } from "./rows.ts";
-import { bar, elideEnd, elideStart, type Line, lineWidth, lr, type Seg, seg } from "./text.ts";
+import { bar, elideEnd, elideStart, type Line, lineWidth, lr, type Seg, seg, truncatePlain } from "./text.ts";
 
 /** compact = the 28-column sidebar, normal = the 36-column one (design §5.2). */
 export type Tier = "compact" | "normal";
@@ -31,6 +33,7 @@ export interface PanelView {
   readonly recentTools: number;
   readonly maxFiles: number;
   readonly showCost: boolean;
+  readonly quotaPercent: QuotaPercentMode;
   readonly expanded: Readonly<Record<ToggleKey, boolean>>;
 }
 
@@ -68,6 +71,8 @@ export function buildPanel(name: PanelName, snapshot: SidebarSnapshot, view: Pan
       return contextPanel(snapshot, view, tier, width);
     case "usage":
       return usagePanel(snapshot, view, tier, width);
+    case "quota":
+      return quotaPanel(snapshot, view, tier, width);
     case "activity":
       return activityPanel(snapshot, view, tier, width);
     case "git":
@@ -77,6 +82,107 @@ export function buildPanel(name: PanelName, snapshot: SidebarSnapshot, view: Pan
     case "workspace":
       return workspacePanel(snapshot, view, tier, width);
   }
+}
+
+// ---- QUOTA ----
+
+const MAX_QUOTA_BAR = 12;
+const MIN_QUOTA_BAR = 5;
+
+function quotaErrorLabel(provider: Extract<QuotaProviderState, { kind: "error" }>): string {
+  switch (provider.code) {
+    case "rate-limited": return "rate limited";
+    case "timeout": return "timed out";
+    case "network": return "network error";
+    case "http": return provider.status === 403 ? "access denied" : provider.status ? `HTTP ${provider.status}` : "HTTP error";
+    case "invalid-response": return "unexpected response";
+    case "source-read": return "auth unreadable";
+    case "unsupported-source": return "unsupported login";
+  }
+}
+
+/** Shared column widths keep providers aligned; compact resets wrap before percentages are cut (R-1, R-2). */
+export function quotaPanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, width: number): Panel {
+  const { quota, clock } = snapshot;
+  const { g } = view;
+  const panel = (rows: Row[], summary = ""): Panel => ({ role: "quota", title: "QUOTA", summary, rows });
+  const quiet = (text: string) => row([seg(elideEnd(text, width, g.ellipsis), "faint")]);
+  const providers = quota.providers;
+  if (quota.mode === "off") return panel([quiet("quota panel off")], "off");
+  if (providers.length === 0) return panel([quiet("no providers configured")]);
+  if (providers.every((provider) => provider.kind === "loading")) return panel([quiet(`loading${g.ellipsis}`)]);
+  if (providers.every((provider) => provider.kind === "missing")) return panel([quiet("no provider auth found")], `0/${providers.length}`);
+
+  const indent = " ".repeat(tier === "compact" ? 1 : 2);
+  const maxLabel = tier === "compact" ? 8 : 10;
+  const left = view.quotaPercent === "left";
+  const windows = providers.flatMap((provider) => provider.kind !== "ok" ? [] : provider.windows.map((window) => {
+    const used = window.usedPercent !== undefined && Number.isFinite(window.usedPercent) ? Math.max(0, Math.min(100, window.usedPercent)) : undefined;
+    const shown = used === undefined ? undefined : left ? 100 - used : used;
+    const fullReset = window.resetsAt === undefined ? undefined : window.resetsAt <= clock ? "due" : formatAge(window.resetsAt - clock);
+    return {
+      provider, window, used, shown,
+      label: truncatePlain(cleanText(window.label).toUpperCase(), maxLabel, g.ellipsis),
+      pctText: shown === undefined || window.unlimited ? undefined : `${Math.round(shown)}% ${left ? "left" : "used"}`,
+      fullReset, shortReset: fullReset === undefined ? undefined : shortAge(fullReset),
+    };
+  }));
+  const metered = windows.filter((window) => window.pctText !== undefined);
+  const labelWidth = Math.max(3, ...windows.map((window) => visibleWidth(window.label)));
+  const percentWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.pctText!)));
+  const fullResetWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.fullReset ?? "")));
+  const shortResetWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.shortReset ?? "")));
+  const barRoom = (resetWidth: number) => width - (indent.length + labelWidth + 1 + 1 + percentWidth + (resetWidth > 0 ? 1 + resetWidth : 0));
+  const resetMode = barRoom(fullResetWidth) >= MIN_QUOTA_BAR ? "full" : barRoom(shortResetWidth) >= MIN_QUOTA_BAR ? "short" : "wrap";
+  const cells = Math.min(MAX_QUOTA_BAR, resetMode === "wrap" ? Math.max(3, barRoom(0)) : barRoom(resetMode === "full" ? fullResetWidth : shortResetWidth));
+  const rows: Row[] = [];
+  for (const provider of providers.filter((provider) => provider.kind !== "missing")) {
+    if (rows.length) rows.push(row([]));
+    const label = cleanText(provider.label);
+    const header = (mark: string, role: Role, detail: string) =>
+      row(lr([seg(`${mark} `, role), seg(label, role)], [seg(detail, role)], width, g.ellipsis));
+    switch (provider.kind) {
+      case "ok":
+        rows.push(row(lr([seg(`${g.ok} `, "ok"), seg(label, "quota", true)], provider.plan ? [seg(cleanText(provider.plan), "faint")] : [], width, g.ellipsis)));
+        break;
+      case "loading": rows.push(header(g.ellipsis, "faint", `loading${g.ellipsis}`)); break;
+      case "expired": rows.push(header(g.error, "warn", "sign in again")); break;
+      case "no-plan": rows.push(header(g.none, "faint", "no plan")); break;
+      case "error": {
+        const role = provider.code === "rate-limited" || provider.code === "timeout" ? "warn" : "err";
+        rows.push(header(g.fail, role, quotaErrorLabel(provider)));
+        if (provider.lastSuccess) rows.push(quiet(`${indent}last ok ${formatAge(Math.max(0, clock - provider.lastSuccess.fetchedAt))} ago`));
+        break;
+      }
+    }
+    for (const item of windows.filter((window) => window.provider === provider)) {
+      const label = [seg(`${indent}${item.label}${" ".repeat(labelWidth - visibleWidth(item.label))} `, "faint")];
+      if (item.window.unlimited) {
+        rows.push(row(lr([...label, seg("unlimited", "ok")], item.fullReset ? [seg(item.fullReset, "faint")] : [], width, g.ellipsis)));
+      } else if (item.pctText === undefined) {
+        rows.push(row([...label, seg("unavailable", "faint")]));
+      } else {
+        const role: Role = item.used! >= view.dangerPercent ? "err" : item.used! >= view.warnPercent ? "warn" : "ok";
+        const reset = resetMode === "full" ? item.fullReset : resetMode === "short" ? item.shortReset : undefined;
+        rows.push(row(lr([
+          ...label, ...bar(item.shown!, undefined, cells, role, g.bar), seg(" "),
+          seg(item.pctText.padStart(percentWidth), role === "ok" ? "value" : role),
+        ], reset ? [seg(reset, "faint")] : [], width, g.ellipsis)));
+        if (resetMode === "wrap" && item.fullReset !== undefined) {
+          rows.push(quiet(`${indent}resets ${item.fullReset === "due" ? "now" : `in ${item.fullReset}`}`));
+        }
+      }
+    }
+  }
+  const missing = providers.filter((provider) => provider.kind === "missing");
+  if (missing.length) {
+    if (rows.length) rows.push(row([]));
+    rows.push(quiet(`no auth: ${missing.map((provider) => cleanText(provider.label)).join(` ${g.dot} `)}`));
+  }
+  const okCount = providers.filter((provider) => provider.kind === "ok").length;
+  const issueCount = providers.filter((provider) => provider.kind === "error" || provider.kind === "expired").length;
+  const summary = `${okCount}/${providers.length}${issueCount > 0 ? ` !${issueCount}` : ""}`;
+  return panel(rows, quota.mode === "paused" ? `paused ${g.dot} ${summary}` : summary);
 }
 
 // ---- SESSION ----

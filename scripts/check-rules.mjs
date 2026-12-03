@@ -51,6 +51,17 @@ for (const path of files(join(root, "src"))) {
     for (const [pattern, rule] of FORBIDDEN) {
       if (pattern.test(line)) problems.push(`${name}:${index + 1}: ${rule}\n    ${line.trim()}`);
     }
+    if (name.startsWith("src/ui/")) {
+      if (/\bDate\s*\.\s*now\s*\(/.test(line)) {
+        problems.push(`${name}:${index + 1}: R-2: rendering uses snapshot.clock, not Date.now()`);
+      }
+      if (/\bfetch\s*\(/.test(line) || /["']node:(?:fs(?:\/promises)?|sqlite)["']/.test(line)) {
+        problems.push(`${name}:${index + 1}: R-2: rendering performs no network or filesystem I/O`);
+      }
+    }
+    if (!name.startsWith("src/quota/") && /["']node:sqlite["']/.test(line)) {
+      problems.push(`${name}:${index + 1}: SEC-3a: SQLite imports are restricted to src/quota/`);
+    }
     if (/\blayoutRoot\b/.test(line) && name !== "src/host/layout-host.ts") {
       problems.push(`${name}:${index + 1}: HOST-1: Pi's private layout root is read only in src/host/layout-host.ts`);
     }

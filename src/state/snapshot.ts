@@ -1,3 +1,7 @@
+import { emptyQuotaState, type QuotaState } from "./quota.ts";
+
+export type { QuotaState } from "./quota.ts";
+
 export type AgentStatus = "ready" | "working" | "compacting" | "error";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -128,6 +132,7 @@ export interface SidebarSnapshot {
   };
   composition?: Composition;
   usage: UsageTotals;
+  quota: QuotaState;
   /** `recent` is newest first. `run` is the current run, or the last one once `endedAt` is set. */
   activity: {
     running: ToolRun[];
@@ -165,6 +170,7 @@ export function emptySnapshot(now: number): SidebarSnapshot {
     clock: now,
     session: { status: "ready", since: now },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+    quota: emptyQuotaState(),
     activity: { running: [], recent: [], samples: { ttft: [], tps: [] }, counts: { ok: 0, failed: 0, cancelled: 0 }, queued: false },
     git: { kind: "loading" },
     workspace: { cwd: "", storage: "in-memory" },

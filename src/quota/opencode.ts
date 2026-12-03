@@ -1,0 +1,133 @@
+import { existsSync } from "node:fs";
+import { posix, win32 } from "node:path";
+import type { QuotaWindow } from "../state/quota.ts";
+import { isRecord } from "../util.ts";
+import type { CredentialRuntime, QuotaCredential } from "./credentials.ts";
+
+type OpenCodeRuntime = Pick<CredentialRuntime, "home" | "env" | "platform">;
+
+export function openCodeDataDir(runtime: OpenCodeRuntime): string {
+  const path = runtime.platform === "win32" ? win32 : posix;
+  return path.join(runtime.env.XDG_DATA_HOME?.trim() || path.join(runtime.home, ".local", "share"), "opencode");
+}
+
+export function openCodeDbPath(runtime: OpenCodeRuntime): string {
+  const path = runtime.platform === "win32" ? win32 : posix;
+  const override = runtime.env.OPENCODE_DB?.trim();
+  if (override === ":memory:") return override;
+  const dataDir = openCodeDataDir(runtime);
+  return override ? path.resolve(dataDir, override) : path.join(dataDir, "opencode.db");
+}
+
+export function openCodeLegacyAuthPath(runtime: OpenCodeRuntime): string {
+  return (runtime.platform === "win32" ? win32 : posix).join(openCodeDataDir(runtime), "auth.json");
+}
+
+export type OpenCodeCredentialResult =
+  | { readonly kind: "ok"; readonly credential: QuotaCredential }
+  | { readonly kind: "missing" | "unsupported" | "error" };
+
+/** OpenCode's own login only; no other provider or inactive account is read (SEC-6). */
+export function readOpenCodeCredential(runtime: OpenCodeRuntime): OpenCodeCredentialResult {
+  let db: InstanceType<typeof import("node:sqlite").DatabaseSync> | undefined;
+  try {
+    const sqlite = process.getBuiltinModule?.("node:sqlite") as typeof import("node:sqlite") | undefined;
+    if (!sqlite) return { kind: "missing" };
+    const file = openCodeDbPath(runtime);
+    if (file !== ":memory:" && !existsSync(file)) return { kind: "missing" };
+    db = new sqlite.DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 1000;");
+    const rows = db.prepare(
+      "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id = 'opencode' ORDER BY active DESC, time_updated DESC, id DESC",
+    ).all();
+    for (const row of rows) {
+      if (row.active !== 1) continue;
+      if (typeof row.value !== "string") return { kind: "error" };
+      const result = extractOpenCodeCredential(JSON.parse(row.value));
+      if (result.kind !== "missing") return result;
+    }
+    return { kind: "missing" };
+  } catch {
+    return { kind: "error" };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // No database error or path may escape the credential boundary (SEC-3a).
+    }
+  }
+}
+
+/** Tokens remain opaque; metadata selects only the two known Console origins (SEC-6). */
+export function extractOpenCodeCredential(raw: unknown): OpenCodeCredentialResult {
+  if (!isRecord(raw)) return { kind: "error" };
+  if (raw.type === "external") return { kind: "missing" };
+  const oauth = raw.type === "oauth";
+  if (!oauth && raw.type !== "api" && raw.type !== "key" && raw.type !== "api_key") return { kind: "unsupported" };
+  const token = oauth ? raw.access : raw.key;
+  if (typeof token !== "string" || token.length === 0 || /[\r\n\0]/.test(token)) return { kind: "error" };
+  if (oauth && (typeof raw.expires !== "number" || !Number.isFinite(raw.expires) || raw.expires < 0)) return { kind: "error" };
+  const metadata = raw.metadata;
+  if (metadata !== undefined && !isRecord(metadata)) return { kind: "error" };
+  if (metadata?.server !== undefined) {
+    try {
+      if (typeof metadata.server !== "string") return { kind: "unsupported" };
+      const server = new URL(metadata.server);
+      if (server.username || server.password || !["https://opencode.ai", "https://console.opencode.ai"].includes(server.origin)) {
+        return { kind: "unsupported" };
+      }
+    } catch {
+      return { kind: "unsupported" };
+    }
+  }
+  const orgId = metadata?.orgID;
+  if (orgId !== undefined && (typeof orgId !== "string" || orgId.length === 0 || /[\r\n\0]/.test(orgId))) return { kind: "error" };
+  return {
+    kind: "ok",
+    credential: {
+      id: "opencode", token,
+      ...(oauth && (raw.expires as number) > 0 ? { expiresAt: raw.expires as number } : {}),
+      ...(typeof orgId === "string" ? { orgId } : {}),
+    },
+  };
+}
+
+export function extractOpenCodeLegacyCredentials(raw: unknown): readonly OpenCodeCredentialResult[] {
+  if (!isRecord(raw)) return [{ kind: "error" }];
+  return ["opencode-go", "opencode"].flatMap((id) => raw[id] === undefined ? [] : [extractOpenCodeCredential(raw[id])]);
+}
+
+export const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
+
+export function openCodeUsageRequest(credential: QuotaCredential): { url: string; headers: Record<string, string> } {
+  return {
+    url: OPENCODE_GO_USAGE_URL,
+    headers: {
+      Authorization: `Bearer ${credential.token}`,
+      Accept: "application/json",
+      ...(credential.orgId === undefined ? {} : { "x-opencode-org-id": credential.orgId }),
+    },
+  };
+}
+
+export function parseOpenCodeUsage(raw: unknown): readonly QuotaWindow[] | undefined {
+  if (!isRecord(raw) || !isRecord(raw.usage)) return undefined;
+  const windows: QuotaWindow[] = [];
+  for (const [key, id] of [["rolling", "5h"], ["weekly", "7d"], ["monthly", "30d"]]) {
+    const window = raw.usage[key];
+    if (!isRecord(window)) continue;
+    const percent = window.status === "rate-limited" ? 100 : window.percent;
+    if (typeof percent !== "number" || !Number.isFinite(percent)) continue;
+    const resetsAt = quotaEpoch(window.resetsAt);
+    windows.push({ id, label: id, usedPercent: Math.round(Math.min(100, Math.max(0, percent))), ...(resetsAt === undefined ? {} : { resetsAt }) });
+  }
+  return windows.length ? windows : undefined;
+}
+
+/** Vendor timestamps may be ISO strings, epoch seconds or epoch milliseconds. */
+export function quotaEpoch(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? (value < 1e11 ? value * 1000 : value) : undefined;
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const epoch = Date.parse(value);
+  return Number.isFinite(epoch) ? epoch : undefined;
+}
