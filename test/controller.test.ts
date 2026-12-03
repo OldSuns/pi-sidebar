@@ -6,6 +6,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, HStack, VStack } from "@earendil-works/pi-tui";
 import { renderLayoutFrame } from "@earendil-works/pi-tui/dist/layout.js";
+import { runSidebarCommand } from "../src/commands.ts";
 import { SidebarController } from "../src/controller.ts";
 import { fallbackEstimate, toolTokens } from "../src/state/composition.ts";
 import { fakeTheme } from "./helpers.ts";
@@ -268,6 +269,36 @@ test("clicks: folds and the breakdown are saved, opened lists last only the sess
   controller.start(ctx);
   assert.equal(controller.view().expanded.gitFiles, false);
   assert.deepEqual(controller.errors, []);
+});
+
+test("cost commands apply immediately, persist across starts and reset to shown", () => {
+  const { controller, ctx, configFile } = harness();
+  controller.start(ctx);
+  assert.equal(controller.view().showCost, true);
+  assert.match(controller.statusText(), /^usage {4}cost shown$/m);
+  const key = controller.renderKey();
+  assert.deepEqual(runSidebarCommand(controller, "cost off"), { text: "sidebar: cost hidden (saved)", level: "info" });
+  assert.notEqual(controller.renderKey(), key);
+  assert.equal(controller.view().showCost, false);
+  assert.match(controller.statusText(), /^usage {4}cost hidden$/m);
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), { showCost: false });
+  for (const args of ["cost", "cost maybe", "cost on extra", "cost off extra"]) {
+    assert.equal(runSidebarCommand(controller, args).level, "warning");
+    assert.equal(controller.view().showCost, false);
+    assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), { showCost: false });
+  }
+  controller.start(ctx);
+  assert.equal(controller.view().showCost, false);
+  assert.deepEqual(runSidebarCommand(controller, "cost on"), { text: "sidebar: cost shown (saved)", level: "info" });
+  assert.equal(controller.view().showCost, true);
+  assert.match(controller.statusText(), /^usage {4}cost shown$/m);
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), {});
+  controller.setShowCost(false);
+  assert.match(controller.reset(), /reset 1 setting to defaults: showCost/);
+  assert.equal(controller.view().showCost, true);
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), {});
+  assert.deepEqual(controller.errors, []);
+  controller.shutdown(ctx);
 });
 
 /** Pi's fullscreen renderer as the probe widget sees it: a viewport TUI with a layout root. */

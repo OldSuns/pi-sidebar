@@ -26,6 +26,7 @@ export function testView(overrides: Partial<SidebarView> = {}, icons: IconMode =
     dangerPercent: 85,
     recentTools: 3,
     maxFiles: 3,
+    showCost: true,
     expanded: { breakdown: true, gitFiles: false, recentTools: false, toolNames: false },
     panels: defaultConfig().panels,
     folded: new Set(),

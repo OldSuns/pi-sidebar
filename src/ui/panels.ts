@@ -30,6 +30,7 @@ export interface PanelView {
   readonly dangerPercent: number;
   readonly recentTools: number;
   readonly maxFiles: number;
+  readonly showCost: boolean;
   readonly expanded: Readonly<Record<ToggleKey, boolean>>;
 }
 
@@ -253,7 +254,8 @@ function usagePanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, widt
   // Like the footer, a hit rate only once the session has used the cache.
   const cached = usage.cacheRead > 0 || usage.cacheWrite > 0;
   const hit = cached && usage.hitRate !== undefined ? `${Math.round(usage.hitRate)}%` : g.none;
-  const summary = `${formatCost(usage.cost)} ${g.dot} ${formatTokens(usage.input + usage.output)}`;
+  const tokens = formatTokens(usage.input + usage.output);
+  const summary = view.showCost ? `${formatCost(usage.cost)} ${g.dot} ${tokens}` : tokens;
   if (tier === "compact") {
     return {
       role: "usage",
@@ -261,23 +263,26 @@ function usagePanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, widt
       summary,
       rows: [
         row(lr([seg("in ", "label"), seg(formatTokens(usage.input), "input")], [seg("out ", "label"), seg(formatTokens(usage.output), "output")], width, g.ellipsis)),
-        row(lr([seg("hit ", "label"), seg(hit, "cache")], [seg(formatCost(usage.cost), "cost", true)], width, g.ellipsis)),
+        row(lr([seg("hit ", "label"), seg(hit, "cache")], view.showCost ? [seg(formatCost(usage.cost), "cost", true)] : [], width, g.ellipsis)),
       ],
     };
   }
-  const cost: Seg[] = [seg(formatCost(usage.cost), "cost", true)];
-  if (session.billing) cost.push(seg(` ${g.dot} ${session.billing}`, "faint"));
+  const rows = [
+    row(lr([seg("Input", "label")], [seg(formatTokens(usage.input), "input")], width, g.ellipsis)),
+    row(lr([seg("Output", "label")], [seg(formatTokens(usage.output), "output")], width, g.ellipsis)),
+    row(lr([seg("Cache read", "label")], [seg(formatTokens(usage.cacheRead), "cache"), seg(` ${g.dot} hit `, "label"), seg(hit, "cache")], width, g.ellipsis)),
+  ];
+  if (view.showCost) {
+    const cost: Seg[] = [seg(formatCost(usage.cost), "cost", true)];
+    if (session.billing) cost.push(seg(` ${g.dot} ${session.billing}`, "faint"));
+    rows.push(row(lr([seg("Cost", "label")], cost, width, g.ellipsis)));
+  }
   return {
     role: "usage",
     title: `USAGE ${g.dot} session`,
     shortTitle: "USAGE",
     summary,
-    rows: [
-      row(lr([seg("Input", "label")], [seg(formatTokens(usage.input), "input")], width, g.ellipsis)),
-      row(lr([seg("Output", "label")], [seg(formatTokens(usage.output), "output")], width, g.ellipsis)),
-      row(lr([seg("Cache read", "label")], [seg(formatTokens(usage.cacheRead), "cache"), seg(` ${g.dot} hit `, "label"), seg(hit, "cache")], width, g.ellipsis)),
-      row(lr([seg("Cost", "label")], cost, width, g.ellipsis)),
-    ],
+    rows,
   };
 }
 

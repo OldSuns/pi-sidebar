@@ -101,8 +101,33 @@ test("36 columns: boxed panels with the full details", () => {
 
 test("28 columns: title rules, abbreviated labels, git counts only, two tools without arguments", () => {
   const text = render(sampleSnapshot(), "compact");
-  contains(text, ["✦ SESSION ─", "in 182.3k", "out 12.9k", "hit 92%", "Last run 1m12s", "✗ bash", "✓ grep", "4 changed ▸", "+86 −47", "+1.3k"]);
+  contains(text, ["✦ SESSION ─", "in 182.3k", "out 12.9k", "hit 92%", "$1.284", "Last run 1m12s", "✗ bash", "✓ grep", "4 changed ▸", "+86 −47", "+1.3k"]);
   lacks(text, ["╭", "anthropic", "origin/main", "Auto-compact", "src/state", "npm test", "this run"]);
+});
+
+test("hidden cost preserves usage statistics and the folded token total at both widths", () => {
+  const snapshot = sampleSnapshot();
+  for (const icons of ["unicode", "ascii"] as const) {
+    for (const colors of ["theme", "mono"] as const) {
+      const view = testView({ showCost: false, g: glyphsFor(icons, colors) });
+      for (const { tier, inner } of TIERS) {
+        const panel = buildPanel("usage", snapshot, view, tier, inner);
+        const text = panel.rows.map(rowText).join("\n");
+        assert.equal(panel.rows.length, tier === "normal" ? 3 : 2);
+        contains(text, tier === "normal"
+          ? ["Input", "182.3k", "Output", "12.9k", "Cache read", "640.1k", "hit 92%"]
+          : ["in 182.3k", "out 12.9k", "hit 92%"]);
+        lacks(text, ["Cost", "$", "metered"]);
+        assert.equal(panel.summary, "195.2k");
+        const unfolded = render(snapshot, tier, view);
+        const folded = render(snapshot, tier, { ...view, folded: new Set<PanelName>(["usage"]) });
+        contains(folded, [`USAGE ${view.g.dot} 195.2k`]);
+        lacks(folded, ["Cache read", "Cost", "$"]);
+        if (icons === "ascii") assert.match(`${unfolded}\n${folded}`, /^[\x20-\x7e\n]*$/);
+      }
+      assertFits(snapshot, view);
+    }
+  }
 });
 
 test("breakdown shows its source at both widths, even when closed", () => {
