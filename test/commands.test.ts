@@ -19,6 +19,9 @@ function stubActions() {
     setBreakdown: (on) => record(`breakdown ${on}`),
     setShowCost: (on) => record(`cost ${on}`),
     setGitFiles: (count) => record(`git files ${count}`),
+    setQuotaInterval: (seconds) => record(`quota interval ${seconds}`),
+    setQuotaPercent: (mode) => record(`quota percent ${mode}`),
+    refreshQuota: () => record("quota refresh"),
     setColors: (colors) => record(`colors ${colors}`),
     setIcons: (icons) => record(`icons ${icons}`),
     reset: () => record("reset"),
@@ -55,6 +58,20 @@ test("every subcommand reaches its action", () => {
     ["git on", "panel git true"],
     ["git files 0", "git files 0"],
     ["git files 10", "git files 10"],
+    ["panel quota on", "panel quota true"],
+    ["panel quota off", "panel quota false"],
+    ["fold quota", "fold quota true"],
+    ["unfold quota", "fold quota false"],
+    ["quota on", "panel quota true"],
+    ["quota off", "panel quota false"],
+    ["quota interval 1m", "quota interval 60"],
+    ["quota interval 3m", "quota interval 180"],
+    ["quota interval 5m", "quota interval 300"],
+    ["quota interval 10m", "quota interval 600"],
+    ["quota interval 30m", "quota interval 1800"],
+    ["quota refresh", "quota refresh"],
+    ["quota percent used", "quota percent used"],
+    [" QUOTA   PERCENT LEFT ", "quota percent left"],
     ["colors vivid", "colors vivid"],
     ["icons ascii", "icons ascii"],
     ["reset", "reset"],
@@ -85,6 +102,24 @@ test("invalid input changes nothing and shows the usage", () => {
     "cost off extra",
     "git files 11",
     "git files",
+    "quota",
+    "quota maybe",
+    "quota on extra",
+    "quota off extra",
+    "quota refresh extra",
+    "quota interval",
+    "quota interval 60",
+    "quota interval 60s",
+    "quota interval 2m",
+    "quota interval 15m",
+    "quota interval 1h",
+    "quota interval 0m",
+    "quota interval 1.5m",
+    "quota interval 1m extra",
+    "quota percent",
+    "quota percent remaining",
+    "quota percent left extra",
+    "quota key",
     "colors neon",
     "icons emoji",
     "on now",
@@ -115,4 +150,24 @@ test("completions narrow by what was typed", () => {
   assert.deepEqual(completions("unfold a")?.map((item) => item.value), ["unfold activity", "unfold all"]);
   assert.equal(completions("zzz"), null);
   assert.ok((completions("")?.length ?? 0) > 30);
+});
+
+test("quota completions expose exactly the supported commands and all execute", () => {
+  const expected = [
+    "quota on", "quota off", "quota interval 1m", "quota interval 3m", "quota interval 5m",
+    "quota interval 10m", "quota interval 30m", "quota refresh", "quota percent used", "quota percent left",
+  ];
+  assert.deepEqual(completions(" QUOTA ")?.map((item) => item.value), expected);
+  assert.deepEqual(completions("quota interval 3")?.map((item) => item.value), ["quota interval 3m", "quota interval 30m"]);
+  assert.deepEqual(completions("panel q")?.map((item) => item.value), ["panel quota on", "panel quota off"]);
+  assert.deepEqual(completions("fold q")?.map((item) => item.value), ["fold quota"]);
+  assert.deepEqual(completions("unfold q")?.map((item) => item.value), ["unfold quota"]);
+  for (const args of expected) {
+    const { actions, calls } = stubActions();
+    assert.equal(runSidebarCommand(actions, args).level, "info");
+    assert.equal(calls.length, 1);
+  }
+  const { actions } = stubActions();
+  assert.match(runSidebarCommand(actions, "quota interval 1h").text, /quota interval must be 1m, 3m, 5m, 10m, 30m/);
+  assert.match(runSidebarCommand(actions, "quota percent remaining").text, /quota percent must be used or left/);
 });

@@ -1,13 +1,14 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { WidthSetting } from "./layout/width.ts";
+import { QUOTA_PROVIDERS, type QuotaPercentMode, type QuotaProviderId } from "./state/quota.ts";
 import { errorText, isRecord } from "./util.ts";
 
 export type ColorMode = "theme" | "vivid" | "mono";
 export type IconMode = "unicode" | "ascii";
-export type BodyPanel = "usage" | "activity" | "git" | "tools" | "workspace";
+export type BodyPanel = "usage" | "quota" | "activity" | "git" | "tools" | "workspace";
 /** The scrolling panels, in display order. */
-export const BODY_PANELS: readonly BodyPanel[] = ["usage", "activity", "git", "tools", "workspace"];
+export const BODY_PANELS: readonly BodyPanel[] = ["usage", "quota", "activity", "git", "tools", "workspace"];
 export type PanelName = "session" | "context" | BodyPanel;
 export const PANEL_NAMES: readonly PanelName[] = ["session", "context", ...BODY_PANELS];
 
@@ -24,6 +25,7 @@ export interface SidebarConfig {
   /** Show estimated cost in the USAGE panel (design §5.2). */
   showCost: boolean;
   git: { maxFiles: number; pollSeconds: number };
+  quota: { intervalSeconds: number; percent: QuotaPercentMode; providers: QuotaProviderId[] };
   colors: ColorMode;
   icons: IconMode;
   contextWarnPercent: number;
@@ -37,11 +39,12 @@ export function defaultConfig(): SidebarConfig {
     enabled: true,
     width: "auto",
     minMainWidth: 64,
-    panels: { usage: true, activity: true, git: true, tools: true, workspace: true },
+    panels: { usage: true, quota: false, activity: true, git: true, tools: true, workspace: true },
     folded: [],
     contextBreakdown: true,
     showCost: true,
     git: { maxFiles: 3, pollSeconds: 15 },
+    quota: { intervalSeconds: 600, percent: "used", providers: [...QUOTA_PROVIDERS] },
     colors: "theme",
     icons: "unicode",
     contextWarnPercent: 70,
@@ -61,6 +64,7 @@ export const LIMITS = {
   minMainWidth: { min: 48, max: 160 },
   maxFiles: { min: 0, max: 10 },
   pollSeconds: { min: 5, max: 600 },
+  quotaIntervalSeconds: { min: 60, max: 1800 },
   percent: { min: 1, max: 100 },
   recentTools: { min: 0, max: 10 },
   renderThrottleMs: { min: 100, max: 1000 },
@@ -112,6 +116,24 @@ export function parseConfig(raw: unknown): LoadedConfig {
     config.git.pollSeconds = readPollSeconds(raw.git.pollSeconds, warnings) ?? config.git.pollSeconds;
   } else if (raw.git !== undefined) {
     warnings.push("git must be an object");
+  }
+  if (isRecord(raw.quota)) {
+    reportUnknown(raw.quota, config.quota, "quota.", warnings);
+    config.quota.intervalSeconds =
+      readNumber(raw.quota.intervalSeconds, "quota.intervalSeconds", LIMITS.quotaIntervalSeconds, warnings) ?? config.quota.intervalSeconds;
+    config.quota.percent = readChoice(raw.quota.percent, "quota.percent", ["used", "left"] as const, warnings) ?? config.quota.percent;
+    if (Array.isArray(raw.quota.providers)) {
+      config.quota.providers = [];
+      for (const value of raw.quota.providers) {
+        const provider = QUOTA_PROVIDERS.find((id) => id === value);
+        if (provider === undefined) warnings.push(`quota.providers: unknown provider ${JSON.stringify(value)} ignored`);
+        else if (!config.quota.providers.includes(provider)) config.quota.providers.push(provider);
+      }
+    } else if (raw.quota.providers !== undefined) {
+      warnings.push("quota.providers must be a list of provider names");
+    }
+  } else if (raw.quota !== undefined) {
+    warnings.push("quota must be an object");
   }
   config.colors = readChoice(raw.colors, "colors", ["theme", "vivid", "mono"] as const, warnings) ?? config.colors;
   config.icons = readChoice(raw.icons, "icons", ["unicode", "ascii"] as const, warnings) ?? config.icons;

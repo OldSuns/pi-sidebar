@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { SidebarActions } from "./commands.ts";
 import {
@@ -20,6 +20,7 @@ import {
 import { GitMonitor } from "./git/monitor.ts";
 import { type LayoutSettings, LayoutHost, tuiPort } from "./host/layout-host.ts";
 import { STEP_UP_MARGIN, WIDE_MAIN_EXTRA, type SidebarWidth, type WidthSetting } from "./layout/width.ts";
+import { QuotaMonitor } from "./quota/monitor.ts";
 import {
   endRun,
   endTool,
@@ -42,6 +43,7 @@ import {
   toolTokens,
 } from "./state/composition.ts";
 import { readContext } from "./state/context.ts";
+import { emptyQuotaState, formatQuotaInterval, type QuotaPercentMode, type QuotaProviderId, type QuotaState } from "./state/quota.ts";
 import {
   type AgentFlags,
   idleFlags,
@@ -93,6 +95,18 @@ export interface ControllerOptions {
   configFile: string;
   /** Pi's per-message token estimate (`estimateTokens` from the SDK): breakdown and streaming speed. */
   estimateTokens: EstimateMessage;
+  quotaRuntime?: QuotaRuntimeOptions;
+}
+
+export interface QuotaRuntimeOptions {
+  readonly home?: string;
+  readonly agentDir?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+  readonly timeoutMs?: number;
+  readonly cooldownMs?: number;
 }
 
 /**
@@ -113,6 +127,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
   private ui?: Ui;
   private theme?: Theme;
   private git?: GitMonitor;
+  private quota?: QuotaMonitor;
+  private readonly quotaRuntime?: QuotaRuntimeOptions;
   private cwd = "";
   /** A TUI session is running; handlers do nothing outside one. */
   private active = false;
@@ -138,6 +154,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.pi = pi;
     this.configFile = options.configFile;
     this.estimate = options.estimateTokens;
+    this.quotaRuntime = options.quotaRuntime;
     this.renders = new RenderScheduler(
       () => this.layout.requestRender(),
       () => this.flags.running,
@@ -172,6 +189,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
         onState: (state) => this.onGitState(state),
         pollSeconds: this.config.git.pollSeconds,
       });
+      this.ensureQuota();
       ctx.ui.setWidget(
         PROBE_KEY,
         (tui, theme) => {
@@ -200,6 +218,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.layout.detach();
     this.git?.dispose();
     this.git = undefined;
+    this.quota?.dispose();
+    this.quota = undefined;
     this.stopTicker();
     this.renders.cancel();
     this.ui = undefined;
@@ -226,6 +246,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       billing: this.attempt("billing", () => readBilling(ctx)),
     };
     snapshot.git = this.config.panels.git ? { kind: "loading" } : { kind: "off" };
+    snapshot.quota = emptyQuotaState("off");
     return snapshot;
   }
 
@@ -278,6 +299,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
       this.firstTokenAt = undefined;
       this.git?.setBusy(false);
       this.git?.request();
+      const provider = quotaProvider(ctx.model?.provider ?? this.store.snapshot.session.provider);
+      if (provider) this.quota?.requestProvider(provider);
       const data = this.collect(ctx, { composition: this.store.snapshot.composition?.source !== "request", history: true, tools: true });
       const queued = ctx.hasPendingMessages();
       this.store.update(
@@ -504,9 +527,33 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.store.update(() => ({ git: state }));
   }
 
-  /** From the layout pass: only record, act after the frame. */
+  private ensureQuota(): void {
+    if (this.quota || !this.config.panels.quota) return;
+    // Only resolve fallback locations after explicit opt-in; the entry point supplies them normally (SEC-3a).
+    const runtime = this.quotaRuntime;
+    this.quota = new QuotaMonitor({
+      providers: this.config.quota.providers,
+      intervalSeconds: this.config.quota.intervalSeconds,
+      runtime: {
+        home: runtime?.home ?? homedir(), agentDir: runtime?.agentDir ?? getAgentDir(),
+        env: runtime?.env ?? {}, platform: runtime?.platform ?? process.platform,
+      },
+      fetchImpl: runtime?.fetchImpl ?? globalThis.fetch,
+      now: runtime?.now, timeoutMs: runtime?.timeoutMs, cooldownMs: runtime?.cooldownMs,
+      onState: (state) => this.onQuotaState(state),
+    });
+    this.quota.setEnabled(true);
+  }
+
+  private onQuotaState(state: QuotaState): void {
+    if (!this.active) return;
+    this.store.update(() => ({ quota: state }));
+  }
+
+  /** Revoke I/O immediately when hidden; activate only after the frame (HOST-4). */
   private onWidthChanged(width: 0 | SidebarWidth): void {
     this.width = width;
+    if (width === 0) this.quota?.setVisible(false);
     if (this.activityQueued) return;
     this.activityQueued = true;
     setTimeout(() => {
@@ -520,6 +567,8 @@ export class SidebarController implements SidebarModel, SidebarActions {
     if (!this.active) return;
     // A folded GIT panel still shows the branch and the count in its title line.
     this.git?.setActive(this.width > 0 && this.config.panels.git);
+    this.quota?.setEnabled(this.config.panels.quota);
+    this.quota?.setVisible(this.config.enabled && this.width > 0);
     this.updateTicker();
   }
 
@@ -555,6 +604,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       recentTools: config.recentTools,
       maxFiles: config.git.maxFiles,
       showCost: config.showCost,
+      quotaPercent: config.quota.percent,
       expanded: { ...this.opened, breakdown: config.contextBreakdown },
       panels: config.panels,
       folded: new Set(config.folded),
@@ -611,6 +661,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
   // ---- /sidebar (UX-2: every setting applies at once and is saved) ----
 
   setEnabled(enabled: boolean): string {
+    if (!enabled) this.quota?.setVisible(false);
     this.config = { ...this.config, enabled };
     if (enabled) this.layout.retry();
     return this.withModeNote(`sidebar: ${enabled ? "on" : "off"} ${this.apply()}`);
@@ -631,8 +682,10 @@ export class SidebarController implements SidebarModel, SidebarActions {
   }
 
   setPanel(panel: BodyPanel, on: boolean): string {
+    if (panel === "quota" && !on) this.quota?.setEnabled(false);
     this.config = { ...this.config, panels: { ...this.config.panels, [panel]: on } };
-    const note = panel === "git" && !on ? " · no git processes will be started" : "";
+    const note = panel === "git" && !on ? " · no git processes will be started"
+      : panel === "quota" && !on ? " · no credential reads or requests will be made" : "";
     return `sidebar: panel ${panel} ${on ? "on" : "off"} ${this.apply()}${note}`;
   }
 
@@ -662,6 +715,32 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.config = { ...this.config, colors };
     const note = noColorRequested() && colors !== "mono" ? " · NO_COLOR is set, so mono stays in effect" : "";
     return `sidebar: colors set to ${colors} ${this.apply()}${note}`;
+  }
+
+  setQuotaInterval(seconds: number): string {
+    this.config = { ...this.config, quota: { ...this.config.quota, intervalSeconds: seconds } };
+    return `sidebar: quota interval set to ${formatQuotaInterval(seconds)} ${this.apply()}`;
+  }
+
+  setQuotaPercent(mode: QuotaPercentMode): string {
+    this.config = { ...this.config, quota: { ...this.config.quota, percent: mode } };
+    return `sidebar: quota percent ${mode} ${this.apply()}`;
+  }
+
+  refreshQuota(): string {
+    const result = this.quota?.refreshNow() ?? { status: this.config.panels.quota ? "hidden" : "off" };
+    switch (result.status) {
+      case "off": return "sidebar: quota off · no credential reads or requests will be made";
+      case "hidden": return "sidebar: quota paused while sidebar is hidden";
+      case "empty": return "sidebar: no quota providers configured";
+      case "in-progress": return "sidebar: quota refresh already in progress";
+      case "rate-limited": {
+        const retryAt = new Date(result.retryAt);
+        return Number.isFinite(retryAt.getTime()) ? `sidebar: quota rate-limited · retry at ${retryAt.toISOString()}`
+          : "sidebar: quota rate-limited · retry later";
+      }
+      case "started": return `sidebar: quota refresh started for ${result.count} provider${result.count === 1 ? "" : "s"}`;
+    }
   }
 
   setIcons(icons: IconMode): string {
@@ -714,6 +793,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
       `panels   ${shown.join(", ")}${hidden.length > 0 ? ` · off: ${hidden.join(", ")}` : ""}${config.folded.length > 0 ? ` · folded: ${config.folded.join(", ")}` : ""}`,
       `context  breakdown ${breakdown}`,
       `usage    cost ${config.showCost ? "shown" : "hidden"}`,
+      `quota    ${this.quotaStatus()}`,
       `git      ${this.gitStatus()}`,
       `host     ${host} · mounts ${mounts} · remounts ${remounts} · conflicts ${conflicts} · probe frames ${probeFrames} · width changes ${widthChanges}`,
       `config   ${this.configFile}${this.configWarnings.length > 0 ? ` · ${this.configWarnings.join("; ")}` : ""}`,
@@ -733,9 +813,15 @@ export class SidebarController implements SidebarModel, SidebarActions {
 
   /** Save, then apply the settings at once. */
   private apply(): string {
+    if (!this.config.panels.quota) this.quota?.setEnabled(false);
     const saved = this.persist();
     this.renderEpoch++;
     if (this.active) {
+      this.ensureQuota();
+      this.quota?.setIntervalSeconds(this.config.quota.intervalSeconds);
+      this.quota?.setProviders(this.config.quota.providers);
+      this.quota?.setEnabled(this.config.panels.quota);
+      if (!this.config.panels.quota && this.store.snapshot.quota.mode !== "off") this.store.update(() => ({ quota: emptyQuotaState("off") }));
       this.git?.setPollSeconds(this.config.git.pollSeconds);
       if (!this.config.panels.git) {
         this.git?.setActive(false);
@@ -776,6 +862,13 @@ export class SidebarController implements SidebarModel, SidebarActions {
       case "ok":
         return `ok · ${state.info.files.length} changed · refreshed ${formatAge(Date.now() - state.at)} ago (${state.tookMs} ms) · ${poll}`;
     }
+  }
+
+  private quotaStatus(): string {
+    if (!this.config.panels.quota) return "off (no credential reads or requests)";
+    const info = this.quota?.statusInfo();
+    const providers = info?.providers.map((provider) => `${provider.id}: ${provider.kind}${provider.code ? ` (${provider.code})` : ""}`).join(", ");
+    return `${info?.mode ?? "paused"} · interval ${formatQuotaInterval(this.config.quota.intervalSeconds)} · ${this.config.quota.percent}${providers ? ` · ${providers}` : " · no providers"}`;
   }
 
   private hiddenReason(columns: number): string {
@@ -826,5 +919,18 @@ export class SidebarController implements SidebarModel, SidebarActions {
       this.reportError(where, error);
       return undefined;
     }
+  }
+}
+
+function quotaProvider(provider: string | undefined): QuotaProviderId | undefined {
+  switch (provider) {
+    case "anthropic": return "claude";
+    case "openai-codex": return "codex";
+    case "google":
+    case "google-gemini-cli": return "gemini";
+    case "github-copilot": return "copilot";
+    case "opencode":
+    case "opencode-go": return "opencode";
+    default: return undefined;
   }
 }

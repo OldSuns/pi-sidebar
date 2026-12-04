@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { rgbColor } from "@earendil-works/pi-tui";
 import { defaultConfig, type IconMode } from "../src/config.ts";
+import { emptyQuotaState } from "../src/state/quota.ts";
 import type { SidebarSnapshot } from "../src/state/snapshot.ts";
 import { glyphsFor } from "../src/ui/glyphs.ts";
 import type { SidebarView } from "../src/ui/sidebar.ts";
@@ -27,6 +28,7 @@ export function testView(overrides: Partial<SidebarView> = {}, icons: IconMode =
     recentTools: 3,
     maxFiles: 3,
     showCost: true,
+    quotaPercent: "used",
     expanded: { breakdown: true, gitFiles: false, recentTools: false, toolNames: false },
     panels: defaultConfig().panels,
     folded: new Set(),
@@ -56,6 +58,7 @@ export function sampleSnapshot(overrides: Partial<SidebarSnapshot> = {}): Sideba
       source: "request",
     },
     usage: { input: 182_300, output: 12_900, cacheRead: 640_100, cacheWrite: 41_200, cost: 1.284, hitRate: 92.4 },
+    quota: emptyQuotaState(),
     activity: {
       running: [],
       recent: [

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { BODY_PANELS, type BodyPanel, type ColorMode, type IconMode, LIMITS, PANEL_NAMES, type PanelName, type SidebarConfig } from "./config.ts";
 import type { WidthSetting } from "./layout/width.ts";
+import { formatQuotaInterval, parseQuotaInterval, QUOTA_INTERVAL_STEPS, type QuotaPercentMode } from "./state/quota.ts";
 import { errorText } from "./util.ts";
 
 /** What `/sidebar` can do; implemented by the controller. Each method returns the line to show. */
@@ -15,6 +16,9 @@ export interface SidebarActions {
   setBreakdown(on: boolean): string;
   setShowCost(on: boolean): string;
   setGitFiles(count: number): string;
+  setQuotaInterval(seconds: number): string;
+  setQuotaPercent(mode: QuotaPercentMode): string;
+  refreshQuota(): string;
   setColors(colors: ColorMode): string;
   setIcons(icons: IconMode): string;
   reset(): string;
@@ -23,7 +27,7 @@ export interface SidebarActions {
 }
 
 export const USAGE =
-  "Usage: /sidebar [on|off|toggle|status|reset] | width auto|28|36 | min-main <48-160> | panel <usage|activity|git|tools|workspace> on|off | fold|unfold <panel|all> | breakdown on|off | cost on|off | git on|off | git files <0-10> | colors theme|vivid|mono | icons unicode|ascii";
+  "Usage: /sidebar [on|off|toggle|status|reset] | width auto|28|36 | min-main <48-160> | panel <usage|quota|activity|git|tools|workspace> on|off | fold|unfold <panel|all> | breakdown on|off | cost on|off | git on|off | git files <0-10> | quota on|off | quota interval <1m|3m|5m|10m|30m> | quota refresh | quota percent used|left | colors theme|vivid|mono | icons unicode|ascii";
 
 const item = (value: string, description: string): AutocompleteItem => ({ value, label: value, description });
 
@@ -52,6 +56,12 @@ const COMPLETIONS: readonly AutocompleteItem[] = [
   item("git on", "show the GIT panel"),
   item("git off", "hide the GIT panel; no git processes are started"),
   item("git files 3", "changed files listed at width 36 (0-10)"),
+  item("quota on", "show subscription quota"),
+  item("quota off", "hide the QUOTA panel; no credential reads or requests"),
+  ...QUOTA_INTERVAL_STEPS.map((seconds) => item(`quota interval ${formatQuotaInterval(seconds)}`, `refresh quota every ${formatQuotaInterval(seconds)} while visible`)),
+  item("quota refresh", "refresh quota while the sidebar and QUOTA panel are visible"),
+  item("quota percent used", "show the percentage consumed"),
+  item("quota percent left", "show the percentage remaining"),
   item("colors theme", "panel colours from the current theme"),
   item("colors vivid", "fixed vivid panel colours"),
   item("colors mono", "no panel colours"),
@@ -74,7 +84,7 @@ export interface CommandResult {
 
 export function registerSidebarCommand(pi: ExtensionAPI, actions: SidebarActions): void {
   pi.registerCommand("sidebar", {
-    description: "Session sidebar for fullscreen mode: on, off, width, panels, fold, colors, status",
+    description: "Session sidebar for fullscreen mode: on, off, width, panels, quota, fold, colors, status",
     getArgumentCompletions: completions,
     handler: async (args, ctx) => {
       const result = runSidebarCommand(actions, args);
@@ -137,6 +147,20 @@ export function runSidebarCommand(actions: SidebarActions, args: string): Comman
           return info(actions.setGitFiles(count));
         }
         return invalid(`git takes on, off, or files <${min}-${max}>`);
+      }
+      case "quota": {
+        if (words.length === 2 && (first === "on" || first === "off")) return info(actions.setPanel("quota", first === "on"));
+        if (words.length === 2 && first === "refresh") return info(actions.refreshQuota());
+        if (first === "interval") {
+          const seconds = parseQuotaInterval(second);
+          if (words.length === 3 && seconds !== undefined) return info(actions.setQuotaInterval(seconds));
+          return invalid(`quota interval must be ${QUOTA_INTERVAL_STEPS.map(formatQuotaInterval).join(", ")}`);
+        }
+        if (first === "percent") {
+          if (words.length === 3 && (second === "used" || second === "left")) return info(actions.setQuotaPercent(second));
+          return invalid("quota percent must be used or left");
+        }
+        return invalid("quota takes on, off, refresh, interval <1m|3m|5m|10m|30m>, or percent used|left");
       }
       case "colors":
         if (words.length === 2 && (first === "theme" || first === "vivid" || first === "mono")) return info(actions.setColors(first));

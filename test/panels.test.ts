@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Color, colorToOkhsl, parseColor, rgbColor, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { type Color, colorToOkhsl, parseColor, rgbColor, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import type { PanelName } from "../src/config.ts";
 import type { SidebarSnapshot } from "../src/state/snapshot.ts";
-import { formatAge, formatClock, formatDuration, formatTokens } from "../src/ui/format.ts";
+import { QUOTA_PROVIDER_LABELS, QUOTA_PROVIDERS, type QuotaErrorCode, type QuotaProviderState, type QuotaState, type QuotaWindow } from "../src/state/quota.ts";
+import { formatAge, formatClock, formatDuration, formatTokens, shortAge } from "../src/ui/format.ts";
 import { glyphsFor } from "../src/ui/glyphs.ts";
 import { Palette } from "../src/ui/palette.ts";
 import { buildPanel, type Tier, wrapNames } from "../src/ui/panels.ts";
@@ -18,7 +19,7 @@ const TIERS: readonly { tier: Tier; column: number; inner: number }[] = [
   { tier: "compact", column: 26, inner: 26 },
   { tier: "normal", column: 35, inner: 31 },
 ];
-const PANELS: readonly PanelName[] = ["session", "context", "usage", "activity", "git", "tools", "workspace"];
+const PANELS: readonly PanelName[] = ["session", "context", "usage", "quota", "activity", "git", "tools", "workspace"];
 
 const rowText = (line: Row) => line.segs.map((part) => part.text).join("");
 
@@ -308,7 +309,7 @@ test("ascii icons: every line is plain ASCII", () => {
 });
 
 test("panels turned off are left out; the pinned ones stay", () => {
-  const view = testView({ panels: { usage: false, activity: true, git: false, tools: false, workspace: true } });
+  const view = testView({ panels: { usage: false, quota: false, activity: true, git: false, tools: false, workspace: true } });
   const text = render(sampleSnapshot(), "normal", view);
   contains(text, ["SESSION", "CONTEXT", "ACTIVITY", "WORKSPACE"]);
   lacks(text, ["USAGE", "GIT", "TOOLS"]);
@@ -356,6 +357,7 @@ test("number and time formats", () => {
   assert.deepEqual([12, 4_200, 72_000, 3_900_000].map(formatDuration), ["12ms", "4.2s", "1m12s", "1h5m"]);
   assert.deepEqual([30_000, 120_000, 3_600_000, 3_960_000, 90_000_000].map(formatAge), ["<1m", "2m", "1h", "1h6m", "1d1h"]);
   assert.deepEqual([42_000, 3_723_000].map(formatClock), ["0:42", "1:02:03"]);
+  assert.deepEqual(["2d23h", "2h13m", "20d23h", "13m", "<1m", "due"].map(shortAge), ["2d", "2h", "20d", "13m", "<1m", "due"]);
 });
 
 /** A theme whose tokens come from `tokens` (grey otherwise); records what each paint asks for. */
@@ -398,7 +400,15 @@ const PI_DARK_TOKENS = {
   syntaxVariable: "okhsl(202 58% 67%)",
 };
 
-const PANEL_ROLES = ["session", "context", "usage", "activity", "git", "workspace", "tools"] as const;
+/** Pi's installed light.json uses the same token families at lower lightness. */
+const PI_LIGHT_TOKENS = {
+  text: "okhsl(225 5% 27%)", borderMuted: "okhsl(235 7% 66%)",
+  mdLink: "okhsl(231 68% 47%)", syntaxOperator: "okhsl(229 8% 47%)", syntaxType: "okhsl(295 60% 46%)",
+  syntaxString: "okhsl(52 84% 46%)", syntaxNumber: "okhsl(159 75% 46%)",
+  syntaxKeyword: "okhsl(231 68% 47%)", syntaxVariable: "okhsl(203 73% 46%)",
+};
+
+const PANEL_ROLES = ["session", "context", "usage", "quota", "activity", "git", "workspace", "tools"] as const;
 
 function panelColors(tokens: Readonly<Record<string, string>>, mode: "theme" | "vivid"): unknown[] {
   const { theme, seen } = recordingTheme(tokens);
@@ -409,24 +419,34 @@ function panelColors(tokens: Readonly<Record<string, string>>, mode: "theme" | "
 
 const hueGap = (first: number, second: number) => Math.min(Math.abs(first - second) % 360, 360 - (Math.abs(first - second) % 360));
 
-test("palette: a theme's own panel tokens when they give seven distinct hues", () => {
-  assert.deepEqual(panelColors(MOCHA_TOKENS, "theme"), [
-    "mdLink",
-    "syntaxOperator",
-    "syntaxType",
-    "syntaxString",
-    "syntaxNumber",
-    "syntaxKeyword",
-    "syntaxVariable",
-  ]);
+test("palette: seven theme tokens stay intact and quota bisects the largest circular hue gap", () => {
+  const colors = panelColors(MOCHA_TOKENS, "theme");
+  const tokens = ["mdLink", "syntaxOperator", "syntaxType", "syntaxString", "syntaxNumber", "syntaxKeyword", "syntaxVariable"];
+  assert.deepEqual(colors.filter((_color, index) => index !== 3), tokens);
+  const channels = tokens.map((token) => colorToOkhsl(parseColor(MOCHA_TOKENS[token as keyof typeof MOCHA_TOKENS])));
+  const quota = colorToOkhsl(colors[3] as Color);
+  const hues = channels.map((color) => color.h).sort((a, b) => a - b);
+  const gaps = hues.map((hue, index) => ({ hue, gap: (hues[index + 1] ?? hues[0] + 360) - hue }));
+  const largest = gaps.sort((a, b) => b.gap - a.gap)[0];
+  // okhslColor quantizes the result to integer RGB channels.
+  assert.ok(hueGap(quota.h, (largest.hue + largest.gap / 2) % 360) < 0.2);
+  assert.ok(Math.abs(quota.s - channels.reduce((sum, color) => sum + color.s, 0) / 7) < 0.005);
+  assert.ok(Math.abs(quota.l - channels.reduce((sum, color) => sum + color.l, 0) / 7) < 0.005);
 });
 
-test("palette: Pi's built-in themes get seven distinct hues at the theme's own lightness", () => {
-  const colors = panelColors(PI_DARK_TOKENS, "theme").map((color) => colorToOkhsl(color as Color));
-  for (const [index, color] of colors.entries()) {
-    assert.ok(Math.abs(color.l - 0.67) < 0.02, `lightness ${color.l}`);
-    assert.ok(color.s > 0.4, `saturation ${color.s}`);
-    for (const other of colors.slice(0, index)) assert.ok(hueGap(color.h, other.h) >= 20, `${PANEL_ROLES[index]} is too close in hue`);
+test("palette: all eight panel hues stay at least twenty degrees apart in theme and vivid modes", () => {
+  for (const [name, tokens] of Object.entries({ mocha: MOCHA_TOKENS, dark: PI_DARK_TOKENS, light: PI_LIGHT_TOKENS })) {
+    for (const mode of ["theme", "vivid"] as const) {
+      const colors = panelColors(tokens, mode).map((color) => colorToOkhsl(typeof color === "string" ? parseColor(tokens[color as keyof typeof tokens]) : color as Color));
+      assert.equal(colors.length, 8);
+      for (const [index, color] of colors.entries()) {
+        assert.ok(color.s >= 0.25, `${name} ${mode} saturation ${color.s}`);
+        for (const [otherIndex, other] of colors.slice(0, index).entries()) {
+          assert.ok(hueGap(color.h, other.h) >= 20, `${name} ${mode}: ${PANEL_ROLES[index]} too close to ${PANEL_ROLES[otherIndex]}`);
+        }
+        if (mode === "theme" && name !== "mocha") assert.ok(Math.abs(color.l - (name === "dark" ? 0.67 : 0.4633)) < 0.02);
+      }
+    }
   }
 });
 
@@ -438,9 +458,178 @@ test("palette: vivid keeps its hues on a light background, darker", () => {
 
 test("palette: mono and the muted breakdown part", () => {
   const { theme, seen } = recordingTheme(MOCHA_TOKENS);
-  new Palette(theme, "mono").paint(seg("x", "session"));
+  const palette = new Palette(theme, "mono");
+  for (const panel of PANEL_ROLES) {
+    palette.paint(seg("x", panel));
+    palette.paint(seg("x", `tint:${panel}`));
+  }
   new Palette(theme, "theme").paint(seg("x", "part:other"));
-  assert.deepEqual(seen, ["text", "muted"]);
+  assert.deepEqual(seen, [...PANEL_ROLES.flatMap(() => ["text", "dim"]), "muted"]);
+});
+
+const quotaOk = (windows: readonly QuotaWindow[], id: "claude" | "codex" | "copilot" = "claude"): Extract<QuotaProviderState, { kind: "ok" }> => ({
+  id, label: QUOTA_PROVIDER_LABELS[id], kind: "ok", plan: "Pro", fetchedAt: NOW, windows,
+});
+
+function quotaRows(quota: QuotaState, tier: Tier = "compact", view = testView(), clock = NOW) {
+  const width = tier === "compact" ? 26 : 31;
+  const panel = buildPanel("quota", sampleSnapshot({ quota, clock }), view, tier, width);
+  assert.equal(panel.role, "quota");
+  for (const line of panel.rows) assert.ok(visibleWidth(rowText(line)) <= width, `overflow at ${width}: ${rowText(line)}`);
+  return { ...panel, text: panel.rows.map(rowText).join("\n") };
+}
+
+test("quota empty states distinguish off, no providers, loading and missing authentication", () => {
+  for (const { tier } of TIERS) {
+    const off = quotaRows({ mode: "off", providers: [] }, tier);
+    assert.equal(off.text, "quota panel off");
+    assert.equal(off.summary, "off");
+    assert.equal(quotaRows({ mode: "active", providers: [] }, tier).text, "no providers configured");
+    for (const kind of ["loading", "missing"] as const) {
+      const providers = QUOTA_PROVIDERS.map((id) => ({ id, label: QUOTA_PROVIDER_LABELS[id], kind }));
+      const result = quotaRows({ mode: "active", providers }, tier);
+      assert.equal(result.text, kind === "loading" ? "loading…" : "no provider auth found");
+      assert.equal(result.summary, kind === "loading" ? "" : "0/5");
+    }
+  }
+});
+
+test("quota mixed providers form spaced blocks and collapse missing authentication into one quiet line", () => {
+  const quota: QuotaState = { mode: "active", providers: [
+    quotaOk([{ id: "5h", label: "5h", usedPercent: 25 }]),
+    { id: "codex", label: "Codex", kind: "expired" },
+    { id: "gemini", label: "Gemini", kind: "missing" },
+    { id: "copilot", label: "Copilot", kind: "missing" },
+    { id: "opencode", label: "OpenCode Go", kind: "no-plan" },
+  ] };
+  for (const { tier } of TIERS) {
+    const panel = quotaRows(quota, tier);
+    contains(panel.text, ["✓ Claude", "Pro", "sign in again", "no plan", "no auth: Gemini · Copilot"]);
+    assert.equal(panel.rows.filter((line) => rowText(line) === "").length, 3);
+    assert.notEqual(rowText(panel.rows[0]), "");
+    assert.equal(panel.summary, "1/5 !1");
+    const loading = quotaRows({ ...quota, providers: [quota.providers[0], { id: "codex", label: "Codex", kind: "loading" }] }, tier);
+    contains(loading.text, ["… Codex", "loading…"]);
+    const paused = quotaRows({ ...quota, mode: "paused" }, tier);
+    assert.equal(paused.text, panel.text);
+    assert.equal(paused.summary, "paused · 1/5 !1");
+    const view = testView({ panels: { ...testView().panels, quota: true }, folded: new Set(["quota"]) });
+    contains(render(sampleSnapshot({ quota }), tier, view), ["QUOTA · 1/5 !1"]);
+  }
+});
+
+test("quota error labels and stale success stay visibly distinct from current successful quota", () => {
+  const cases: { code: QuotaErrorCode; status?: number; label: string }[] = [
+    { code: "rate-limited", label: "rate limited" }, { code: "timeout", label: "timed out" },
+    { code: "network", label: "network error" }, { code: "http", status: 403, label: "access denied" },
+    { code: "http", status: 503, label: "HTTP 503" }, { code: "http", label: "HTTP error" },
+    { code: "invalid-response", label: "unexpected response" }, { code: "source-read", label: "auth unreadable" },
+    { code: "unsupported-source", label: "unsupported login" },
+  ];
+  for (const { tier } of TIERS) for (const { code, status, label } of cases) {
+    const quota: QuotaState = { mode: "active", providers: [{
+      id: "claude", label: "Claude", kind: "error", code, status,
+      lastSuccess: { fetchedAt: NOW - 120_000, windows: [{ id: "5h", label: "5h", usedPercent: 20 }] },
+    }] };
+    const panel = quotaRows(quota, tier);
+    contains(panel.text, [label, "last ok 2m ago"]);
+    lacks(panel.text, ["20%", "✓"]);
+    const severity = code === "timeout" || code === "rate-limited" ? "warn" : "err";
+    assert.ok(panel.rows[0].segs.filter((part) => part.text.trim()).every((part) => part.role === severity));
+    assert.ok(panel.rows[1].segs.every((part) => part.role === "faint"));
+    assert.equal(panel.summary, "0/1 !1");
+  }
+});
+
+test("quota used and left flip the bar fill while consumed usage governs severity", () => {
+  for (const used of [25, 70, 90]) for (const { tier } of TIERS) {
+    const quota: QuotaState = { mode: "active", providers: [quotaOk([{ id: "5h", label: "5h", usedPercent: used }])] };
+    const results = (["used", "left"] as const).map((quotaPercent) => {
+      const panel = quotaRows(quota, tier, testView({ quotaPercent, g: glyphsFor("ascii", "mono") }));
+      const line = panel.rows[1];
+      const percent = line.segs.find((part) => part.text.includes("%"))!;
+      const expected = used >= 85 ? "err" : used >= 70 ? "warn" : "value";
+      assert.equal(percent.role, expected);
+      assert.equal(percent.text.trim(), `${quotaPercent === "used" ? used : 100 - used}% ${quotaPercent}`);
+      const fill = line.segs.filter((part) => part.text.includes("#"));
+      assert.ok(fill.every((part) => part.role === (used >= 85 ? "err" : used >= 70 ? "warn" : "ok")));
+      return { fill: fill.reduce((sum, part) => sum + part.text.length, 0), cells: line.segs.filter((part) => /^[#.]+$/.test(part.text)).reduce((sum, part) => sum + part.text.length, 0) };
+    });
+    assert.equal(results[0].cells, results[1].cells);
+    assert.ok(used < 50 ? results[0].fill < results[1].fill : results[0].fill > results[1].fill);
+  }
+});
+
+test("quota columns align across providers and preserve full percentages with compact reset wrapping", () => {
+  const resetsAt = NOW + (20 * 24 + 23) * 3_600_000;
+  const quota: QuotaState = { mode: "active", providers: [
+    quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 100, resetsAt }, { id: "review", label: "REVIEW", usedPercent: 42, resetsAt }]),
+    quotaOk([{ id: "flash", label: "FLASH", usedPercent: 70, resetsAt }, { id: "extra", label: "EXTRA", usedPercent: 9, resetsAt }], "codex"),
+  ] };
+  for (const { tier } of TIERS) for (const quotaPercent of ["used", "left"] as const) {
+    const panel = quotaRows(quota, tier, testView({ quotaPercent, g: glyphsFor("ascii", "mono") }));
+    const lines = panel.rows.map(rowText).filter((line) => line.includes("%"));
+    assert.equal(lines.length, 4);
+    for (const used of [100, 42, 70, 9]) contains(panel.text, [`${quotaPercent === "used" ? used : 100 - used}% ${quotaPercent}`]);
+    assert.equal(new Set(lines.map((line) => line.search(/[#.]/))).size, 1, "bar columns align");
+    assert.equal(new Set(lines.map((line) => line.indexOf("%"))).size, 1, "percent columns align");
+    if (tier === "compact") {
+      assert.equal(panel.rows.filter((line) => rowText(line).includes("resets in 20d23h")).length, 4);
+      assert.ok(lines.every((line) => !line.includes("20d")));
+    } else {
+      assert.ok(lines.every((line) => line.endsWith(quotaPercent === "used" ? "20d" : "20d23h")));
+      lacks(panel.text, ["resets in"]);
+    }
+  }
+  const short: QuotaState = { mode: "active", providers: [quotaOk([{ id: "long", label: "EXTRALONG", usedPercent: 100, resetsAt }])] };
+  const shortPanel = quotaRows(short, "normal");
+  assert.ok(shortPanel.text.endsWith("20d"));
+  lacks(shortPanel.text, ["resets in"]);
+});
+
+test("quota shows unlimited and unavailable windows without invented percentage bars", () => {
+  const quota: QuotaState = { mode: "active", providers: [quotaOk([
+    { id: "premium", label: "PREMIUM", unlimited: true, resetsAt: NOW + 120_000 },
+    { id: "review", label: "REVIEW" }, { id: "invalid", label: "EXTRA", usedPercent: NaN },
+  ], "copilot")] };
+  for (const { tier } of TIERS) {
+    const panel = quotaRows(quota, tier);
+    contains(panel.text, ["unlimited", "unavailable", "2m"]);
+    lacks(panel.text, ["%", "█", "NaN"]);
+  }
+});
+
+test("quota countdowns are pure snapshot-clock values and become due at the exact reset", (t) => {
+  const quota: QuotaState = { mode: "active", providers: [quotaOk([{ id: "5h", label: "5h", usedPercent: 25, resetsAt: NOW + 120_000 }])] };
+  const first = quotaRows(quota, "normal");
+  contains(first.text, ["2m"]);
+  t.mock.method(Date, "now", () => { throw new Error("render must not read the wall clock"); });
+  assert.deepEqual(quotaRows(quota, "normal"), first);
+  contains(quotaRows(quota, "normal", testView(), NOW + 60_000).text, ["1m"]);
+  contains(quotaRows(quota, "normal", testView(), NOW + 120_000).text, ["due"]);
+  contains(quotaRows(quota, "normal", testView(), NOW + 180_000).text, ["due"]);
+  const wrapped: QuotaState = { mode: "active", providers: [quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 100, resetsAt: NOW }])] };
+  contains(quotaRows(wrapped).text, ["resets now"]);
+});
+
+test("quota handles wide external labels, ascii icons and mono tracks without overflow", () => {
+  const quota: QuotaState = { mode: "active", providers: [
+    { ...quotaOk([{ id: "long", label: "超长配额窗口名称\u001b[31m", usedPercent: 100, resetsAt: NOW + 90_000_000 }]), label: "\u001b[31mVery long provider name", plan: "Long subscription plan name" },
+    { id: "gemini", label: "Gemini long name", kind: "missing" }, { id: "copilot", label: "Copilot long name", kind: "missing" },
+  ] };
+  for (const { tier } of TIERS) {
+    const panel = quotaRows(quota, tier);
+    contains(panel.text, ["100% used", "no auth:", "…"]);
+    assert.equal(panel.text.includes("\u001b"), false);
+    const asciiQuota: QuotaState = { ...quota, providers: [quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 42, resetsAt: NOW + 90_000_000 }])] };
+    for (const icons of ["unicode", "ascii"] as const) {
+      const view = testView({ g: glyphsFor(icons, "mono"), panels: { ...testView().panels, quota: true } });
+      const ascii = quotaRows(asciiQuota, tier, view);
+      if (icons === "ascii") assert.match(ascii.text, /^[\x20-\x7e\n]*$/);
+      else contains(ascii.text, ["░"]);
+      render(sampleSnapshot({ quota: asciiQuota }), tier, view);
+    }
+  }
 });
 
 test("context bar: the track colour fills the rest of the partial cell, in colour only", () => {

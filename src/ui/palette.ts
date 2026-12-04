@@ -4,7 +4,7 @@ import type { ColorMode } from "../config.ts";
 import { PART_NAMES, type PartName, type ThinkingLevel } from "../state/snapshot.ts";
 import type { Line, Seg } from "./text.ts";
 
-export type PanelRole = "session" | "context" | "usage" | "activity" | "git" | "workspace" | "tools";
+export type PanelRole = "session" | "context" | "usage" | "quota" | "activity" | "git" | "workspace" | "tools";
 export type Role =
   | PanelRole
   | `tint:${PanelRole}`
@@ -28,10 +28,11 @@ export type Role =
   | "mod"
   | "untracked";
 
-const PANELS: readonly PanelRole[] = ["session", "context", "usage", "activity", "git", "workspace", "tools"];
+const PANELS: readonly PanelRole[] = ["session", "context", "usage", "quota", "activity", "git", "workspace", "tools"];
+const TOKEN_PANELS = ["session", "context", "usage", "activity", "git", "workspace", "tools"] as const;
 
 /** Theme tokens that give each panel its own hue (design §4.4; all distinct in catppuccin mocha). */
-const PANEL_TOKENS: Readonly<Record<PanelRole, ThemeColor>> = {
+const PANEL_TOKENS: Readonly<Record<(typeof TOKEN_PANELS)[number], ThemeColor>> = {
   session: "mdLink",
   context: "syntaxOperator",
   usage: "syntaxType",
@@ -46,6 +47,7 @@ const VIVID_RGB: Readonly<Record<PanelRole, readonly [number, number, number]>> 
   session: [110, 168, 254],
   context: [125, 211, 252],
   usage: [234, 200, 110],
+  quota: [94, 234, 212],
   activity: [74, 222, 128],
   git: [255, 159, 67],
   workspace: [177, 140, 255],
@@ -72,16 +74,28 @@ const mean = (values: readonly number[], fallback: number): number =>
 
 /**
  * Panel colours for `colors theme`: the theme's own tokens when they give seven distinct, colourful
- * hues, as catppuccin mocha does. Pi's built-in dark and light themes map CONTEXT to grey and SESSION
+ * hues, with QUOTA halfway into the largest hue gap (R-4). Pi's built-in themes map CONTEXT to grey and SESSION
  * and WORKSPACE to the same blue; there every panel takes its fixed hue at the theme's own
  * saturation and lightness instead, so the panels stay apart and suit the background.
  */
 function themePanelColors(colors: Theme["colors"]): Record<PanelRole, ThemeColor | Color> {
-  const channels = PANELS.map((panel) => colorToOkhsl(colors[PANEL_TOKENS[panel]]));
+  const channels = TOKEN_PANELS.map((panel) => colorToOkhsl(colors[PANEL_TOKENS[panel]]));
   const distinct = channels.every(
     (color, index) => color.s >= MIN_SATURATION && channels.slice(0, index).every((other) => hueGap(color.h, other.h) >= MIN_HUE_GAP),
   );
-  if (distinct) return { ...PANEL_TOKENS };
+  if (distinct) {
+    const hues = channels.map((color) => color.h).sort((a, b) => a - b);
+    let startHue = hues[0];
+    let maxGap = 0;
+    for (let index = 0; index < hues.length; index++) {
+      const gap = (index + 1 < hues.length ? hues[index + 1] : hues[0] + 360) - hues[index];
+      if (gap > maxGap) { maxGap = gap; startHue = hues[index]; }
+    }
+    if (maxGap / 2 >= MIN_HUE_GAP) return {
+      ...PANEL_TOKENS,
+      quota: okhslColor((startHue + maxGap / 2) % 360, mean(channels.map((color) => color.s), 0.6), mean(channels.map((color) => color.l), 0.65)),
+    };
+  }
   const colourful = channels.filter((color) => color.s >= MIN_SATURATION);
   const saturation = mean(colourful.map((color) => color.s), 0.6);
   const lightness = mean(colourful.map((color) => color.l), 0.65);

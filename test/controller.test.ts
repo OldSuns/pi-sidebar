@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -43,11 +44,13 @@ afterEach(() => {
 });
 
 /** A controller with fake Pi objects: what it reads, and what it does to Pi (widgets, notices, git). */
-function harness(mode = "tui") {
+function harness(mode = "tui", fetchImpl?: typeof fetch) {
   const configFile = join(dir, "pi-sidebar.json");
   const widgets: unknown[][] = [];
   const execs: unknown[][] = [];
   const estimates = { calls: 0 };
+  const quotaCalls: AbortSignal[] = [];
+  const agentDir = join(dir, "quota-agent");
   const state = {
     entries: [
       { type: "message", message: { role: "user", content: "hi" } },
@@ -91,12 +94,20 @@ function harness(mode = "tui") {
   } as unknown as ExtensionAPI;
   const controller = new SidebarController(pi, {
     configFile,
+    quotaRuntime: {
+      home: dir, agentDir, env: {}, platform: process.platform,
+      fetchImpl: async (url, init) => {
+        quotaCalls.push(init!.signal!);
+        if (!fetchImpl) throw new Error("Unexpected quota request in an isolated controller test");
+        return fetchImpl(url, init);
+      },
+    },
     estimateTokens: (message) => {
       estimates.calls++;
       return fallbackEstimate(message);
     },
   });
-  return { controller, ctx, widgets, execs, estimates, state, configFile };
+  return { controller, ctx, widgets, execs, estimates, state, configFile, agentDir, quotaCalls };
 }
 
 test("outside the TUI the sidebar adds nothing and ignores events", () => {
@@ -301,6 +312,33 @@ test("cost commands apply immediately, persist across starts and reset to shown"
   controller.shutdown(ctx);
 });
 
+test("quota settings persist, reset to defaults, and refresh stays gated while hidden", () => {
+  const { controller, ctx, configFile } = harness();
+  controller.start(ctx);
+  assert.equal(controller.config.panels.quota, false);
+  assert.deepEqual(controller.snapshot.quota, { mode: "off", providers: [] });
+  for (const args of ["quota on", "quota interval 3m", "quota percent left", "fold quota"]) {
+    assert.equal(runSidebarCommand(controller, args).level, "info");
+  }
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), {
+    panels: { quota: true }, folded: ["quota"], quota: { intervalSeconds: 180, percent: "left" },
+  });
+  controller.start(ctx);
+  assert.equal(controller.config.panels.quota, true);
+  assert.equal(controller.config.quota.intervalSeconds, 180);
+  assert.equal(controller.config.quota.percent, "left");
+  assert.ok(controller.view().folded.has("quota"));
+  assert.deepEqual(runSidebarCommand(controller, "quota refresh"), { text: "sidebar: quota paused while sidebar is hidden", level: "info" });
+  assert.equal(controller.snapshot.quota.mode, "paused");
+  assert.ok(controller.snapshot.quota.providers.every((provider) => provider.kind === "loading"));
+  controller.reset();
+  assert.equal(controller.config.panels.quota, false);
+  assert.equal(controller.config.quota.intervalSeconds, 600);
+  assert.equal(controller.config.quota.percent, "used");
+  assert.deepEqual(JSON.parse(readFileSync(configFile, "utf8")), {});
+  controller.shutdown(ctx);
+});
+
 /** Pi's fullscreen renderer as the probe widget sees it: a viewport TUI with a layout root. */
 function fakeTui(columns: number, rows: number) {
   const tui = {
@@ -361,4 +399,167 @@ test("session_shutdown takes the probe away and later events change nothing", ()
   controller.onMessageUpdate(assistant(40));
   controller.onAgentSettled(false, ctx);
   assert.equal(controller.snapshot.version, version);
+});
+
+function quotaFixture(h: ReturnType<typeof harness>): void {
+  mkdirSync(h.agentDir, { recursive: true });
+  writeFileSync(join(h.agentDir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "controller-secret-sentinel" } }), "utf8");
+  writeFileSync(h.configFile, JSON.stringify({ panels: { quota: true, git: false }, quota: { providers: ["claude"] } }), "utf8");
+}
+
+async function show(h: ReturnType<typeof harness>) {
+  const tui = fakeTui(160, 40);
+  (h.widgets.at(-1)?.[1] as (tui: unknown, theme: unknown) => unknown)(tui, fakeTheme());
+  await microtasks();
+  renderLayoutFrame(tui.layoutRoot, 160, 40, () => {});
+  for (let step = 0; step < 3; step++) { mock.timers.tick(0); await microtasks(); }
+  return tui;
+}
+
+test("quota off makes zero credential reads and refresh reports off while the sidebar is visible", async () => {
+  const h = harness();
+  const read = fs.readFileSync;
+  let credentialReads = 0;
+  const spy = mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (String(args[0]) !== h.configFile) { credentialReads++; assert.fail("Unexpected credential read"); }
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    h.controller.start(h.ctx);
+    await show(h);
+    h.controller.onAgentSettled(false, h.ctx);
+    assert.match(runSidebarCommand(h.controller, "quota refresh").text, /quota off.*no credential reads/);
+    mock.timers.tick(600_000);
+    await microtasks();
+    assert.equal(credentialReads, 0);
+    assert.equal(h.quotaCalls.length, 0);
+    assert.match(h.controller.statusText(), /usage    cost shown\nquota    off \(no credential reads or requests\)/);
+    h.controller.shutdown(h.ctx);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("visible quota fetches fixtures, agent_settled respects cooldown, and refresh reports active status", async () => {
+  const h = harness("tui", async () => new Response(JSON.stringify({ five_hour: { utilization: 42 } })));
+  quotaFixture(h);
+  h.controller.start(h.ctx);
+  assert.match(h.controller.refreshQuota(), /paused.*hidden/);
+  assert.equal(h.quotaCalls.length, 0);
+  await show(h);
+  assert.equal(h.quotaCalls.length, 1);
+  assert.equal(h.controller.snapshot.quota.providers[0].kind, "ok");
+  assert.match(h.controller.statusText(), /quota    active · interval 10m · used · claude: ok/);
+  h.controller.onAgentSettled(false, h.ctx);
+  mock.timers.tick(29_999);
+  h.controller.onAgentSettled(false, h.ctx);
+  assert.equal(h.quotaCalls.length, 1);
+  mock.timers.tick(1);
+  h.controller.onAgentSettled(false, h.ctx);
+  await microtasks();
+  assert.equal(h.quotaCalls.length, 2);
+  assert.match(h.controller.refreshQuota(), /started for 1 provider/);
+  assert.match(h.controller.refreshQuota(), /already in progress/);
+  await microtasks();
+  assert.equal(h.quotaCalls.length, 3);
+  assert.deepEqual(h.controller.errors, []);
+  h.controller.shutdown(h.ctx);
+});
+
+test("quota refresh reports the server wait even when the retry date cannot be formatted", async () => {
+  for (const [retryAfter, message] of [
+    ["300", `retry at ${new Date(START + 300_000).toISOString()}`],
+    ["9000000000000", "retry later"],
+  ]) {
+    const h = harness("tui", async (url) => {
+      assert.equal(url, "https://api.anthropic.com/api/oauth/usage");
+      return new Response(null, { status: 429, headers: { "Retry-After": retryAfter } });
+    });
+    quotaFixture(h);
+    h.controller.start(h.ctx);
+    try {
+      await show(h);
+      assert.equal(h.controller.refreshQuota(), `sidebar: quota rate-limited · ${message}`);
+      assert.equal(h.quotaCalls.length, 1);
+    } finally {
+      h.controller.shutdown(h.ctx);
+    }
+  }
+});
+
+test("width zero aborts immediately in the layout frame and resumes only after the next frame", async () => {
+  const h = harness("tui", async () => new Promise<Response>(() => {}));
+  quotaFixture(h);
+  h.controller.start(h.ctx);
+  const tui = await show(h);
+  assert.equal(h.quotaCalls.length, 1);
+  tui.terminal.columns = 70;
+  renderLayoutFrame(tui.layoutRoot, 70, 40, () => {});
+  assert.equal(h.quotaCalls[0].aborted, true);
+  assert.equal(h.controller.snapshot.quota.mode, "paused");
+  assert.match(h.controller.refreshQuota(), /paused.*hidden/);
+  tui.terminal.columns = 160;
+  renderLayoutFrame(tui.layoutRoot, 160, 40, () => {});
+  assert.equal(h.quotaCalls.length, 1, "showing never starts I/O inside render");
+  for (let step = 0; step < 3; step++) { mock.timers.tick(0); await microtasks(); }
+  assert.equal(h.quotaCalls.length, 2);
+  h.controller.shutdown(h.ctx);
+  assert.equal(h.quotaCalls[1].aborted, true);
+});
+
+test("quota off and sidebar off revoke requests before writing configuration", async () => {
+  for (const action of ["quota", "sidebar"] as const) {
+    const h = harness("tui", async () => new Promise<Response>(() => {}));
+    quotaFixture(h);
+    h.controller.start(h.ctx);
+    await show(h);
+    const write = fs.writeFileSync;
+    const spy = mock.method(fs, "writeFileSync", (...args: Parameters<typeof fs.writeFileSync>) => {
+      assert.equal(h.quotaCalls[0].aborted, true, "gate is revoked before saving");
+      return write(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      if (action === "quota") assert.match(h.controller.setPanel("quota", false), /no credential reads or requests will be made/);
+      else h.controller.setEnabled(false);
+      assert.equal(spy.mock.callCount(), 1);
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await microtasks();
+    assert.equal(h.controller.snapshot.quota.mode, action === "quota" ? "off" : "paused");
+    assert.deepEqual(h.controller.errors, []);
+    h.controller.shutdown(h.ctx);
+  }
+});
+
+test("shutdown disposes quota and a late response never changes the snapshot", async () => {
+  let resolve!: (response: Response) => void;
+  const h = harness("tui", async () => new Promise<Response>((done) => { resolve = done; }));
+  quotaFixture(h);
+  h.controller.start(h.ctx);
+  await show(h);
+  h.controller.shutdown(h.ctx);
+  assert.equal(h.quotaCalls[0].aborted, true);
+  const version = h.controller.snapshot.version;
+  resolve(new Response("controller-secret-sentinel", { status: 500 }));
+  mock.timers.tick(600_000);
+  await microtasks();
+  assert.equal(h.controller.snapshot.version, version);
+  assert.deepEqual(h.controller.errors, []);
+});
+
+test("quota errors use safe status codes and omit sentinel secrets from status and controller.errors", async () => {
+  const h = harness("tui", async () => { throw new Error("controller-secret-sentinel"); });
+  quotaFixture(h);
+  h.controller.start(h.ctx);
+  await show(h);
+  assert.match(h.controller.statusText(), /claude: error \(network\)/);
+  assert.equal(h.controller.statusText().includes("controller-secret-sentinel"), false);
+  assert.equal(JSON.stringify(h.controller.errors).includes("controller-secret-sentinel"), false);
+  assert.deepEqual(h.controller.errors, []);
+  h.controller.shutdown(h.ctx);
 });
