@@ -101,42 +101,57 @@ function quotaErrorLabel(provider: Extract<QuotaProviderState, { kind: "error" }
   }
 }
 
-/** Shared column widths keep providers aligned; compact resets wrap before percentages are cut (R-1, R-2). */
+/** Shared column widths keep providers aligned; unauthenticated providers stay hidden unless all are missing (D-17, D-19, R-1, R-2). */
 export function quotaPanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tier, width: number): Panel {
   const { quota, clock } = snapshot;
   const { g } = view;
-  const panel = (rows: Row[], summary = ""): Panel => ({ role: "quota", title: "QUOTA", summary, rows });
+  const panel = (rows: Row[], summary = "", showMode = false): Panel => ({
+    role: "quota",
+    title: showMode ? `QUOTA ${g.dot} ${view.quotaPercent}` : "QUOTA",
+    ...(showMode ? { shortTitle: "QUOTA" } : {}),
+    summary,
+    rows,
+  });
   const quiet = (text: string) => row([seg(elideEnd(text, width, g.ellipsis), "faint")]);
   const providers = quota.providers;
   if (quota.mode === "off") return panel([quiet("quota panel off")], "off");
   if (providers.length === 0) return panel([quiet("no providers configured")]);
-  if (providers.every((provider) => provider.kind === "loading")) return panel([quiet(`loading${g.ellipsis}`)]);
-  if (providers.every((provider) => provider.kind === "missing")) return panel([quiet("no provider auth found")], `0/${providers.length}`);
+  const visible = providers.filter((provider) => provider.kind !== "missing");
+  if (visible.length === 0) {
+    return panel([quiet("no provider auth found")], quota.mode === "paused" ? `paused ${g.dot} no auth` : "no auth");
+  }
+  if (visible.every((provider) => provider.kind === "loading")) {
+    return panel([quiet(`loading${g.ellipsis}`)], quota.mode === "paused" ? "paused" : "");
+  }
 
   const indent = " ".repeat(tier === "compact" ? 1 : 2);
   const maxLabel = tier === "compact" ? 8 : 10;
   const left = view.quotaPercent === "left";
-  const windows = providers.flatMap((provider) => provider.kind !== "ok" ? [] : provider.windows.map((window) => {
+  const windows = visible.flatMap((provider) => provider.kind !== "ok" ? [] : provider.windows.map((window) => {
     const used = window.usedPercent !== undefined && Number.isFinite(window.usedPercent) ? Math.max(0, Math.min(100, window.usedPercent)) : undefined;
     const shown = used === undefined ? undefined : left ? 100 - used : used;
     const fullReset = window.resetsAt === undefined ? undefined : window.resetsAt <= clock ? "due" : formatAge(window.resetsAt - clock);
     return {
       provider, window, used, shown,
-      label: truncatePlain(cleanText(window.label).toUpperCase(), maxLabel, g.ellipsis),
-      pctText: shown === undefined || window.unlimited ? undefined : `${Math.round(shown)}% ${left ? "left" : "used"}`,
+      label: truncatePlain(cleanText(window.label), maxLabel, g.ellipsis),
+      pctText: shown === undefined || window.unlimited ? undefined : `${Math.round(shown)}%`,
       fullReset, shortReset: fullReset === undefined ? undefined : shortAge(fullReset),
     };
   }));
   const metered = windows.filter((window) => window.pctText !== undefined);
-  const labelWidth = Math.max(3, ...windows.map((window) => visibleWidth(window.label)));
+  const labelWidth = Math.max(2, ...windows.map((window) => visibleWidth(window.label)));
   const percentWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.pctText!)));
   const fullResetWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.fullReset ?? "")));
   const shortResetWidth = Math.max(0, ...metered.map((window) => visibleWidth(window.shortReset ?? "")));
-  const barRoom = (resetWidth: number) => width - (indent.length + labelWidth + 1 + 1 + percentWidth + (resetWidth > 0 ? 1 + resetWidth : 0));
+  const wideGapFits = tier === "normal" &&
+    width - (indent.length + labelWidth + 2 + MAX_QUOTA_BAR + 2 + percentWidth + (fullResetWidth > 0 ? 2 + fullResetWidth : 0)) >= 0;
+  const gutter = wideGapFits ? 2 : 1;
+  const gap = " ".repeat(gutter);
+  const barRoom = (resetWidth: number) => width - (indent.length + labelWidth + gutter + gutter + percentWidth + (resetWidth > 0 ? gutter + resetWidth : 0));
   const resetMode = barRoom(fullResetWidth) >= MIN_QUOTA_BAR ? "full" : barRoom(shortResetWidth) >= MIN_QUOTA_BAR ? "short" : "wrap";
   const cells = Math.min(MAX_QUOTA_BAR, resetMode === "wrap" ? Math.max(3, barRoom(0)) : barRoom(resetMode === "full" ? fullResetWidth : shortResetWidth));
   const rows: Row[] = [];
-  for (const provider of providers.filter((provider) => provider.kind !== "missing")) {
+  for (const provider of visible) {
     if (rows.length) rows.push(row([]));
     const label = cleanText(provider.label);
     const header = (mark: string, role: Role, detail: string) =>
@@ -156,16 +171,21 @@ export function quotaPanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tie
       }
     }
     for (const item of windows.filter((window) => window.provider === provider)) {
-      const label = [seg(`${indent}${item.label}${" ".repeat(labelWidth - visibleWidth(item.label))} `, "faint")];
+      const labelSegs = [seg(`${indent}${item.label}${" ".repeat(labelWidth - visibleWidth(item.label))}${gap}`, "label")];
       if (item.window.unlimited) {
-        rows.push(row(lr([...label, seg("unlimited", "ok")], item.fullReset ? [seg(item.fullReset, "faint")] : [], width, g.ellipsis)));
+        const leftLine = [...labelSegs, seg("unlimited", "ok")];
+        const leftLen = lineWidth(leftLine);
+        const reset = item.fullReset !== undefined && leftLen + 1 + visibleWidth(item.fullReset) <= width ? item.fullReset
+          : item.shortReset !== undefined && leftLen + 1 + visibleWidth(item.shortReset) <= width ? item.shortReset
+          : undefined;
+        rows.push(row(lr(leftLine, reset ? [seg(reset, "faint")] : [], width, g.ellipsis)));
       } else if (item.pctText === undefined) {
-        rows.push(row([...label, seg("unavailable", "faint")]));
+        rows.push(row([...labelSegs, seg("unavailable", "faint")]));
       } else {
         const role: Role = item.used! >= view.dangerPercent ? "err" : item.used! >= view.warnPercent ? "warn" : "ok";
         const reset = resetMode === "full" ? item.fullReset : resetMode === "short" ? item.shortReset : undefined;
         rows.push(row(lr([
-          ...label, ...bar(item.shown!, undefined, cells, role, g.bar), seg(" "),
+          ...labelSegs, ...bar(item.shown!, undefined, cells, role, g.quotaBar), seg(gap),
           seg(item.pctText.padStart(percentWidth), role === "ok" ? "value" : role),
         ], reset ? [seg(reset, "faint")] : [], width, g.ellipsis)));
         if (resetMode === "wrap" && item.fullReset !== undefined) {
@@ -174,15 +194,10 @@ export function quotaPanel(snapshot: SidebarSnapshot, view: PanelView, tier: Tie
       }
     }
   }
-  const missing = providers.filter((provider) => provider.kind === "missing");
-  if (missing.length) {
-    if (rows.length) rows.push(row([]));
-    rows.push(quiet(`no auth: ${missing.map((provider) => cleanText(provider.label)).join(` ${g.dot} `)}`));
-  }
-  const okCount = providers.filter((provider) => provider.kind === "ok").length;
-  const issueCount = providers.filter((provider) => provider.kind === "error" || provider.kind === "expired").length;
-  const summary = `${okCount}/${providers.length}${issueCount > 0 ? ` !${issueCount}` : ""}`;
-  return panel(rows, quota.mode === "paused" ? `paused ${g.dot} ${summary}` : summary);
+  const okCount = visible.filter((provider) => provider.kind === "ok").length;
+  const issueCount = visible.filter((provider) => provider.kind === "error" || provider.kind === "expired").length;
+  const summary = `${okCount}/${visible.length}${issueCount > 0 ? ` !${issueCount}` : ""}`;
+  return panel(rows, quota.mode === "paused" ? `paused ${g.dot} ${summary}` : summary, true);
 }
 
 // ---- SESSION ----

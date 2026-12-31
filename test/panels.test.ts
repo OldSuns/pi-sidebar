@@ -482,19 +482,30 @@ function quotaRows(quota: QuotaState, tier: Tier = "compact", view = testView(),
 test("quota empty states distinguish off, no providers, loading and missing authentication", () => {
   for (const { tier } of TIERS) {
     const off = quotaRows({ mode: "off", providers: [] }, tier);
+    assert.equal(off.title, "QUOTA");
     assert.equal(off.text, "quota panel off");
     assert.equal(off.summary, "off");
     assert.equal(quotaRows({ mode: "active", providers: [] }, tier).text, "no providers configured");
     for (const kind of ["loading", "missing"] as const) {
       const providers = QUOTA_PROVIDERS.map((id) => ({ id, label: QUOTA_PROVIDER_LABELS[id], kind }));
       const result = quotaRows({ mode: "active", providers }, tier);
+      assert.equal(result.title, "QUOTA");
       assert.equal(result.text, kind === "loading" ? "loading…" : "no provider auth found");
-      assert.equal(result.summary, kind === "loading" ? "" : "0/5");
+      assert.equal(result.summary, kind === "loading" ? "" : "no auth");
     }
+    const loadingWithMissing = quotaRows({
+      mode: "active",
+      providers: [
+        { id: "claude", label: "Claude", kind: "loading" },
+        { id: "gemini", label: "Gemini", kind: "missing" },
+      ],
+    }, tier);
+    assert.equal(loadingWithMissing.text, "loading…");
+    assert.equal(loadingWithMissing.summary, "");
   }
 });
 
-test("quota mixed providers form spaced blocks and collapse missing authentication into one quiet line", () => {
+test("quota mixed providers hide missing authentication and count visible providers in summary", () => {
   const quota: QuotaState = { mode: "active", providers: [
     quotaOk([{ id: "5h", label: "5h", usedPercent: 25 }]),
     { id: "codex", label: "Codex", kind: "expired" },
@@ -504,17 +515,20 @@ test("quota mixed providers form spaced blocks and collapse missing authenticati
   ] };
   for (const { tier } of TIERS) {
     const panel = quotaRows(quota, tier);
-    contains(panel.text, ["✓ Claude", "Pro", "sign in again", "no plan", "no auth: Gemini · Copilot"]);
-    assert.equal(panel.rows.filter((line) => rowText(line) === "").length, 3);
+    assert.equal(panel.title, "QUOTA · used");
+    assert.equal(panel.shortTitle, "QUOTA");
+    contains(panel.text, ["✓ Claude", "Pro", "5h", "25%", "sign in again", "no plan"]);
+    lacks(panel.text, ["no auth", "Gemini", "Copilot", "25% used", "5H"]);
+    assert.equal(panel.rows.filter((line) => rowText(line) === "").length, 2);
     assert.notEqual(rowText(panel.rows[0]), "");
-    assert.equal(panel.summary, "1/5 !1");
+    assert.equal(panel.summary, "1/3 !1");
     const loading = quotaRows({ ...quota, providers: [quota.providers[0], { id: "codex", label: "Codex", kind: "loading" }] }, tier);
     contains(loading.text, ["… Codex", "loading…"]);
     const paused = quotaRows({ ...quota, mode: "paused" }, tier);
     assert.equal(paused.text, panel.text);
-    assert.equal(paused.summary, "paused · 1/5 !1");
+    assert.equal(paused.summary, "paused · 1/3 !1");
     const view = testView({ panels: { ...testView().panels, quota: true }, folded: new Set(["quota"]) });
-    contains(render(sampleSnapshot({ quota }), tier, view), ["QUOTA · 1/5 !1"]);
+    contains(render(sampleSnapshot({ quota }), tier, view), ["QUOTA · 1/3 !1"]);
   }
 });
 
@@ -541,16 +555,18 @@ test("quota error labels and stale success stay visibly distinct from current su
   }
 });
 
-test("quota used and left flip the bar fill while consumed usage governs severity", () => {
+test("quota used and left update title and flip slim bar fill while consumed usage governs severity", () => {
   for (const used of [25, 70, 90]) for (const { tier } of TIERS) {
     const quota: QuotaState = { mode: "active", providers: [quotaOk([{ id: "5h", label: "5h", usedPercent: used }])] };
     const results = (["used", "left"] as const).map((quotaPercent) => {
       const panel = quotaRows(quota, tier, testView({ quotaPercent, g: glyphsFor("ascii", "mono") }));
+      assert.equal(panel.title, `QUOTA - ${quotaPercent}`);
+      assert.equal(panel.shortTitle, "QUOTA");
       const line = panel.rows[1];
       const percent = line.segs.find((part) => part.text.includes("%"))!;
       const expected = used >= 85 ? "err" : used >= 70 ? "warn" : "value";
       assert.equal(percent.role, expected);
-      assert.equal(percent.text.trim(), `${quotaPercent === "used" ? used : 100 - used}% ${quotaPercent}`);
+      assert.equal(percent.text.trim(), `${quotaPercent === "used" ? used : 100 - used}%`);
       const fill = line.segs.filter((part) => part.text.includes("#"));
       assert.ok(fill.every((part) => part.role === (used >= 85 ? "err" : used >= 70 ? "warn" : "ok")));
       return { fill: fill.reduce((sum, part) => sum + part.text.length, 0), cells: line.segs.filter((part) => /^[#.]+$/.test(part.text)).reduce((sum, part) => sum + part.text.length, 0) };
@@ -560,43 +576,46 @@ test("quota used and left flip the bar fill while consumed usage governs severit
   }
 });
 
-test("quota columns align across providers and preserve full percentages with compact reset wrapping", () => {
+test("quota columns align across providers and preserve full percentages with compact reset shortening and wrapping", () => {
   const resetsAt = NOW + (20 * 24 + 23) * 3_600_000;
   const quota: QuotaState = { mode: "active", providers: [
-    quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 100, resetsAt }, { id: "review", label: "REVIEW", usedPercent: 42, resetsAt }]),
-    quotaOk([{ id: "flash", label: "FLASH", usedPercent: 70, resetsAt }, { id: "extra", label: "EXTRA", usedPercent: 9, resetsAt }], "codex"),
+    quotaOk([{ id: "premium", label: "premium", usedPercent: 100, resetsAt }, { id: "review", label: "review", usedPercent: 42, resetsAt }]),
+    quotaOk([{ id: "flash", label: "2.5-flash", usedPercent: 70, resetsAt }, { id: "extra", label: "extra", usedPercent: 9, resetsAt }], "codex"),
   ] };
   for (const { tier } of TIERS) for (const quotaPercent of ["used", "left"] as const) {
     const panel = quotaRows(quota, tier, testView({ quotaPercent, g: glyphsFor("ascii", "mono") }));
     const lines = panel.rows.map(rowText).filter((line) => line.includes("%"));
     assert.equal(lines.length, 4);
-    for (const used of [100, 42, 70, 9]) contains(panel.text, [`${quotaPercent === "used" ? used : 100 - used}% ${quotaPercent}`]);
-    assert.equal(new Set(lines.map((line) => line.search(/[#.]/))).size, 1, "bar columns align");
+    for (const used of [100, 42, 70, 9]) contains(panel.text, [`${quotaPercent === "used" ? used : 100 - used}%`]);
+    assert.equal(new Set(lines.map((line) => line.search(/\s[#.]+(?:\s|$)/))).size, 1, "bar columns align");
     assert.equal(new Set(lines.map((line) => line.indexOf("%"))).size, 1, "percent columns align");
-    if (tier === "compact") {
-      assert.equal(panel.rows.filter((line) => rowText(line).includes("resets in 20d23h")).length, 4);
-      assert.ok(lines.every((line) => !line.includes("20d")));
-    } else {
-      assert.ok(lines.every((line) => line.endsWith(quotaPercent === "used" ? "20d" : "20d23h")));
-      lacks(panel.text, ["resets in"]);
-    }
+    assert.ok(lines.every((line) => line.endsWith(tier === "compact" && quotaPercent === "used" ? "20d" : "20d23h")));
+    lacks(panel.text, ["resets in"]);
   }
-  const short: QuotaState = { mode: "active", providers: [quotaOk([{ id: "long", label: "EXTRALONG", usedPercent: 100, resetsAt }])] };
-  const shortPanel = quotaRows(short, "normal");
-  assert.ok(shortPanel.text.endsWith("20d"));
-  lacks(shortPanel.text, ["resets in"]);
+  // When even the shortened countdown leaves fewer than 5 bar cells, resets wrap onto the next line.
+  const narrowWrapped = buildPanel("quota", sampleSnapshot({
+    quota: { mode: "active", providers: [quotaOk([{ id: "long", label: "extralong", usedPercent: 100, resetsAt }])] },
+    clock: NOW,
+  }), testView(), "compact", 22);
+  contains(narrowWrapped.rows.map(rowText).join("\n"), ["100%", "resets in 20d23h"]);
 });
 
 test("quota shows unlimited and unavailable windows without invented percentage bars", () => {
   const quota: QuotaState = { mode: "active", providers: [quotaOk([
-    { id: "premium", label: "PREMIUM", unlimited: true, resetsAt: NOW + 120_000 },
-    { id: "review", label: "REVIEW" }, { id: "invalid", label: "EXTRA", usedPercent: NaN },
+    { id: "premium", label: "premium", unlimited: true, resetsAt: NOW + 120_000 },
+    { id: "review", label: "review" }, { id: "invalid", label: "extra", usedPercent: NaN },
   ], "copilot")] };
   for (const { tier } of TIERS) {
     const panel = quotaRows(quota, tier);
     contains(panel.text, ["unlimited", "unavailable", "2m"]);
-    lacks(panel.text, ["%", "█", "NaN"]);
+    lacks(panel.text, ["%", "━", "─", "█", "NaN"]);
   }
+  const longUnlimited: QuotaState = { mode: "active", providers: [quotaOk([
+    { id: "long", label: "extralong", unlimited: true, resetsAt: NOW + (20 * 24 + 23) * 3_600_000 },
+  ], "copilot")] };
+  const compact = quotaRows(longUnlimited, "compact");
+  contains(compact.text, ["unlimited", "20d"]);
+  lacks(compact.text, ["unlimit…"]);
 });
 
 test("quota countdowns are pure snapshot-clock values and become due at the exact reset", (t) => {
@@ -608,26 +627,30 @@ test("quota countdowns are pure snapshot-clock values and become due at the exac
   contains(quotaRows(quota, "normal", testView(), NOW + 60_000).text, ["1m"]);
   contains(quotaRows(quota, "normal", testView(), NOW + 120_000).text, ["due"]);
   contains(quotaRows(quota, "normal", testView(), NOW + 180_000).text, ["due"]);
-  const wrapped: QuotaState = { mode: "active", providers: [quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 100, resetsAt: NOW }])] };
-  contains(quotaRows(wrapped).text, ["resets now"]);
+  const wrapped = buildPanel("quota", sampleSnapshot({
+    quota: { mode: "active", providers: [quotaOk([{ id: "long", label: "extralong", usedPercent: 100, resetsAt: NOW }])] },
+    clock: NOW,
+  }), testView(), "compact", 22);
+  contains(wrapped.rows.map(rowText).join("\n"), ["resets now"]);
 });
 
-test("quota handles wide external labels, ascii icons and mono tracks without overflow", () => {
+test("quota handles wide external labels, slim bars, ascii icons and mono tracks without overflow", () => {
   const quota: QuotaState = { mode: "active", providers: [
-    { ...quotaOk([{ id: "long", label: "超长配额窗口名称\u001b[31m", usedPercent: 100, resetsAt: NOW + 90_000_000 }]), label: "\u001b[31mVery long provider name", plan: "Long subscription plan name" },
+    { ...quotaOk([{ id: "long", label: "超长配额窗口名称\u001b[31m", usedPercent: 42, resetsAt: NOW + 90_000_000 }]), label: "\u001b[31mVery long provider name", plan: "Long subscription plan name" },
     { id: "gemini", label: "Gemini long name", kind: "missing" }, { id: "copilot", label: "Copilot long name", kind: "missing" },
   ] };
   for (const { tier } of TIERS) {
     const panel = quotaRows(quota, tier);
-    contains(panel.text, ["100% used", "no auth:", "…"]);
+    contains(panel.text, ["42%", "━", "─", "…"]);
+    lacks(panel.text, ["no auth", "Gemini", "Copilot", "█"]);
     assert.equal(panel.text.includes("\u001b"), false);
-    const asciiQuota: QuotaState = { ...quota, providers: [quotaOk([{ id: "premium", label: "PREMIUM", usedPercent: 42, resetsAt: NOW + 90_000_000 }])] };
+    const sampleQuota: QuotaState = { ...quota, providers: [quotaOk([{ id: "premium", label: "premium", usedPercent: 42, resetsAt: NOW + 90_000_000 }])] };
     for (const icons of ["unicode", "ascii"] as const) {
       const view = testView({ g: glyphsFor(icons, "mono"), panels: { ...testView().panels, quota: true } });
-      const ascii = quotaRows(asciiQuota, tier, view);
-      if (icons === "ascii") assert.match(ascii.text, /^[\x20-\x7e\n]*$/);
-      else contains(ascii.text, ["░"]);
-      render(sampleSnapshot({ quota: asciiQuota }), tier, view);
+      const mono = quotaRows(sampleQuota, tier, view);
+      if (icons === "ascii") assert.match(mono.text, /^[\x20-\x7e\n]*$/);
+      else contains(mono.text, ["━", "·"]);
+      render(sampleSnapshot({ quota: sampleQuota }), tier, view);
     }
   }
 });

@@ -21,6 +21,7 @@ import { GitMonitor } from "./git/monitor.ts";
 import { type LayoutSettings, LayoutHost, tuiPort } from "./host/layout-host.ts";
 import { STEP_UP_MARGIN, WIDE_MAIN_EXTRA, type SidebarWidth, type WidthSetting } from "./layout/width.ts";
 import { QuotaMonitor } from "./quota/monitor.ts";
+import type { QuotaFetch } from "./quota/proxy.ts";
 import {
   endRun,
   endTool,
@@ -103,7 +104,7 @@ export interface QuotaRuntimeOptions {
   readonly agentDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly platform?: NodeJS.Platform;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: QuotaFetch;
   readonly now?: () => number;
   readonly timeoutMs?: number;
   readonly cooldownMs?: number;
@@ -220,6 +221,7 @@ export class SidebarController implements SidebarModel, SidebarActions {
     this.git = undefined;
     this.quota?.dispose();
     this.quota = undefined;
+    this.quotaRuntime?.fetchImpl?.clearProxyState?.();
     this.stopTicker();
     this.renders.cancel();
     this.ui = undefined;
@@ -682,7 +684,10 @@ export class SidebarController implements SidebarModel, SidebarActions {
   }
 
   setPanel(panel: BodyPanel, on: boolean): string {
-    if (panel === "quota" && !on) this.quota?.setEnabled(false);
+    if (panel === "quota" && !on) {
+      this.quota?.setEnabled(false);
+      this.quotaRuntime?.fetchImpl?.clearProxyState?.();
+    }
     this.config = { ...this.config, panels: { ...this.config.panels, [panel]: on } };
     const note = panel === "git" && !on ? " · no git processes will be started"
       : panel === "quota" && !on ? " · no credential reads or requests will be made" : "";
@@ -813,7 +818,10 @@ export class SidebarController implements SidebarModel, SidebarActions {
 
   /** Save, then apply the settings at once. */
   private apply(): string {
-    if (!this.config.panels.quota) this.quota?.setEnabled(false);
+    if (!this.config.panels.quota) {
+      this.quota?.setEnabled(false);
+      this.quotaRuntime?.fetchImpl?.clearProxyState?.();
+    }
     const saved = this.persist();
     this.renderEpoch++;
     if (this.active) {
@@ -867,8 +875,9 @@ export class SidebarController implements SidebarModel, SidebarActions {
   private quotaStatus(): string {
     if (!this.config.panels.quota) return "off (no credential reads or requests)";
     const info = this.quota?.statusInfo();
+    const proxy = info?.mode === "active" ? this.quotaRuntime?.fetchImpl?.proxySummary?.() : undefined;
     const providers = info?.providers.map((provider) => `${provider.id}: ${provider.kind}${provider.code ? ` (${provider.code})` : ""}`).join(", ");
-    return `${info?.mode ?? "paused"} · interval ${formatQuotaInterval(this.config.quota.intervalSeconds)} · ${this.config.quota.percent}${providers ? ` · ${providers}` : " · no providers"}`;
+    return `${info?.mode ?? "paused"} · interval ${formatQuotaInterval(this.config.quota.intervalSeconds)} · ${this.config.quota.percent}${providers ? ` · ${providers}` : " · no providers"}${proxy ? ` · proxy ${proxy}` : ""}`;
   }
 
   private hiddenReason(columns: number): string {

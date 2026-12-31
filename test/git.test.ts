@@ -158,13 +158,28 @@ test("monitor: requests during a refresh lead to exactly one more refresh", asyn
   monitor.dispose();
 });
 
-const hasGit = spawnSync("git", ["--version"]).status === 0;
+const gitTemp = mkdtempSync(join(tmpdir(), "pi-sidebar-git-cfg-"));
+const gitConfigFile = join(gitTemp, "gitconfig");
+writeFileSync(gitConfigFile, "", "utf8");
+const gitEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  XDG_CONFIG_HOME: gitTemp,
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: gitConfigFile,
+  LC_ALL: "C", // classify() matches Git's English diagnostics.
+};
+const hasGit = spawnSync("git", ["--version"], { env: gitEnv }).status === 0;
 const repo = mkdtempSync(join(tmpdir(), "pi-sidebar-git-"));
-after(() => rmSync(repo, { recursive: true, force: true }));
+after(() => {
+  rmSync(repo, { recursive: true, force: true });
+  rmSync(gitTemp, { recursive: true, force: true });
+});
 
 function gitIn(cwd: string, ...args: string[]): { status: number | null; stderr: string } {
   const result = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", ...args], {
     cwd,
+    env: gitEnv,
     encoding: "utf8",
   });
   return { status: result.status, stderr: result.stderr };
@@ -185,7 +200,7 @@ const execIn =
   (cwd: string): GitExec =>
   (args, timeoutMs, signal) =>
     new Promise((resolve) => {
-      execFile("git", args, { cwd, timeout: timeoutMs, signal, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
+      execFile("git", args, { cwd, env: gitEnv, timeout: timeoutMs, signal, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
         const failure = error as (Error & { code?: unknown; killed?: boolean }) | null;
         resolve({ stdout, stderr, code: failure ? (typeof failure.code === "number" ? failure.code : 1) : 0, killed: Boolean(failure?.killed) });
       });
@@ -224,7 +239,7 @@ test("a directory outside any repository", { skip: !hasGit && "git is not instal
   try {
     const exec: GitExec = (args, timeoutMs, signal) =>
       new Promise((resolve) => {
-        execFile("git", ["--git-dir", join(outside, "missing"), ...args], { cwd: outside, timeout: timeoutMs, signal, encoding: "utf8" }, (error, stdout, stderr) => {
+        execFile("git", ["--git-dir", join(outside, "missing"), ...args], { cwd: outside, env: gitEnv, timeout: timeoutMs, signal, encoding: "utf8" }, (error, stdout, stderr) => {
           resolve({ stdout, stderr, code: error ? 128 : 0, killed: false });
         });
       });

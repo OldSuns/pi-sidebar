@@ -14,6 +14,7 @@ const dir = mkdtempSync(join(tmpdir(), "pi-sidebar-index-"));
 process.env = {
   // Preserve the test runner's IPC marker; no credential-related ambient variables are inherited.
   NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT,
+  NO_PROXY: "*",
   PI_SIDEBAR_CONFIG: join(dir, "pi-sidebar.json"), PI_CODING_AGENT_DIR: join(dir, "agent"), HOME: dir, USERPROFILE: dir,
 };
 beforeEach(() => {
@@ -124,13 +125,22 @@ test("entry-point runtime injection reads only synthetic credentials and shutdow
   for (let step = 0; step < 3; step++) { mock.timers.tick(0); await new Promise((resolve) => setImmediate(resolve)); }
   assert.equal(signals.length, 1);
   await command("status", ctx);
-  assert.match(notices.at(-1)!, /quota    active.*claude: loading/);
+  assert.match(notices.at(-1)!, /quota    active.*claude: loading · proxy bypass/);
   assert.equal(notices.at(-1)!.includes("index-synthetic-token"), false);
+  await command("quota off", ctx);
+  await command("status", ctx);
+  assert.equal(notices.at(-1)!.includes("proxy bypass"), false);
+  await command("quota on", ctx);
+  await command("status", ctx);
+  assert.equal(notices.at(-1)!.includes("proxy "), false);
+  for (let step = 0; step < 3; step++) { mock.timers.tick(0); await new Promise((resolve) => setImmediate(resolve)); }
+  assert.equal(signals.length, 2);
   assert.equal(handlers.get("agent_settled")!({ aborted: false }, ctx), undefined);
-  assert.equal(signals.length, 1);
+  assert.equal(signals.length, 2);
   assert.equal(handlers.get("session_shutdown")!({}, ctx), undefined);
   assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, true);
   mock.timers.tick(600_000);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(signals.length, 1);
+  assert.equal(signals.length, 2);
 });

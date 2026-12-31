@@ -190,9 +190,9 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **D-14 排队消息**：`input` 带 `streamingBehavior` 时置 true；`turn_start`、`turn_end`、`agent_settled` 以 `hasPendingMessages()` 为准。
 - **D-15 工具**：已启用取 `getActiveTools()`；总数取 `getAllTools()` 中 `exposure` 不是 `hidden` 的；来源按 `mcp__` 前缀或 `builtin:mcp`、`builtin:` 前缀、其余分为 mcp / builtin / ext。
 - **D-16 配额口径**：Claude 显示 5 小时、7 天及有数值的额外额度；Codex 显示主次窗口、代码审查和额外限额；Gemini 只合并模型、token 类型、重置时间均相同的桶并取较紧额度；Copilot 显示高级交互额度；OpenCode Go 显示 5 小时、7 天、30 天。无限额度显示 `unlimited`，缺失数字显示 `unavailable`，不得伪造 0%。
-- **D-17 配额状态**：模式分 `off`、`paused`、`active`；关闭清空用量缓存，隐藏保留最后状态但不读文件、不请求。提供商独立显示缺少认证、载入、过期、无计划、成功或结构化错误；错误可附 `last ok` 时间，不把旧值画成当前成功。重新开启 QUOTA 或重新加入提供商时，若服务器等待尚未到期，则恢复对应错误状态与期限，不恢复旧用量。缺少认证的提供商合并为一行；折叠摘要为成功数/总数并标注 `!N` 问题数。
-- **D-18 配额刷新**：当前模型的 `agent_settled` 触发对应提供商，间隔至少 30 秒；已报告的重置时间到期时检查，旧时间戳不得导致紧循环；周期兜底默认 600 秒，命令预设 60/180/300/600/1800 秒。HTTP 401 才尝试下一凭据，全部 401 显示过期；其他网络/限流/服务错误不切换来源。手动刷新可越过本地退避，仍遵守服务器 `Retry-After`。
-- **D-19 配额排版**：同一面板所有提供商共用标签、条长、百分比列宽；`used` 或 `left` 同时决定数字和填充比例，颜色始终按已消耗比例取 70% 警告、85% 危险（沿用配置阈值）。倒计时只取快照时钟，先用完整形式、再用最大单位短写；若仍不足 5 格条长，采用方案 A 换到下一行 `resets in ...`，到期显示 `resets now`，保留完整百分比。
+- **D-17 配额状态**：模式分 `off`、`paused`、`active`；关闭清空用量缓存，隐藏保留最后状态但不读文件、不请求。提供商独立显示缺少认证、载入、过期、无计划、成功或结构化错误；错误可附 `last ok` 时间，不把旧值画成当前成功。重新开启 QUOTA 或重新加入提供商时，若服务器等待尚未到期，则恢复对应错误状态与期限，不恢复旧用量。缺少认证的提供商在存在其他可见提供商时隐藏，仅全部缺失时显示 `no provider auth found`（折叠摘要 `no auth`），仅剩 `loading` 时合并为 `loading…`；其余折叠摘要为成功数/可见数并标注 `!N` 问题数，`/sidebar status` 仍列全部提供商。
+- **D-18 配额刷新**：当前模型的 `agent_settled` 触发对应提供商，间隔至少 30 秒；已报告的重置时间到期时检查，旧时间戳不得导致紧循环；周期兜底默认 600 秒，命令预设 60/180/300/600/1800 秒。HTTP 401 才尝试下一凭据，全部 401 显示过期；其他网络/限流/代理 407/服务错误不切换来源。手动刷新可越过本地退避，仍遵守服务器 `Retry-After`。
+- **D-19 配额排版**：有可见提供商展开时标题为 `QUOTA · used` 或 `QUOTA · left`（空态与折叠仍为 `QUOTA`）；同一面板所有提供商共用标签、条长、百分比列宽，标签不强制大写，进度条采用细线 `━`/`─`（Mono `━`/`·`，ASCII `#`/`.`）与 CONTEXT 区分。`used` 或 `left` 同时决定数字和填充比例，颜色始终按已消耗比例取 70% 警告、85% 危险（沿用配置阈值）。倒计时只取快照时钟，先用完整形式、再用最大单位短写；若仍不足 5 格条长，换到下一行 `resets in ...`，到期显示 `resets now`，保留完整百分比。
 
 ### 4.6 交互
 
@@ -221,7 +221,7 @@ mouse click ─► handleMouse ─► controller.act(action) ─► 设置 / 展
 - **SEC-1 git 加固**：`pi.exec` 不能设环境变量，所以每次调用带固定参数 `git --no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false`，`diff` 另加 `--no-ext-diff --no-textconv --no-color`；只执行 `status` 和 `diff`，不联网、不提示。遗留风险：仓库配置的 clean/smudge 过滤器在 `status` 时仍可能运行；`/sidebar git off` 后不启任何 git 进程。
 - **SEC-2** 分支名、文件名、会话名、模型名、工具名和参数等外部文本，显示前去掉终端序列和控制字符并合并成一行。
 - **SEC-3** 计费类型只用返回布尔值的 `isUsingOAuth`，不调用 `getApiKey*`；凭据读取仅限用户显式开启的 QUOTA（SEC-3a）。
-- **SEC-3a 配额认证与网络**：`panels.quota` 默认 false，关闭时零认证读取、零 SQLite 读取、零请求。开启且可见时先读 Pi OAuth，再读 Claude/Codex/Gemini CLI/GitHub Copilot 的原生登录文件；Copilot 只支持 github.com，使用 refresh 字段中的 GitHub token，不用代理 access token。凭据原文仅留内存，不截短、不刷新、不写回、不记录；拒绝 CR/LF/NUL，过期凭据跳过。端点固定为 HTTPS，禁重定向（`redirect: "error"`），流式响应限 256 KiB；原始异常、响应和路径不进入快照或错误日志。这些厂商端点未公开保证稳定。测试和截图必须隔离 home、agent、XDG、APPDATA/LOCALAPPDATA 及提供商路径/密钥环境变量，注入拒绝未知 URL 的 fetch，仅用合成凭据。
+- **SEC-3a 配额认证与网络**：`panels.quota` 默认 false，关闭时零认证读取、零 SQLite 读取、零请求。开启且可见时先读 Pi OAuth，再读 Claude/Codex/Gemini CLI/GitHub Copilot 的原生登录文件；Copilot 只支持 github.com，使用 refresh 字段中的 GitHub token，不用代理 access token。凭据原文与代理认证仅留内存，不截短、不刷新、不写回、不记录；拒绝 CR/LF/NUL，过期凭据跳过。端点固定为 HTTPS，禁重定向（`redirect: "error"`），流式响应限 256 KiB；优先复用宿主 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（含 Pi 全局 `httpProxy`），其次 `ALL_PROXY`，原生 Windows 无环境代理时按次查询绝对路径 `System32\reg.exe` 的 `Internet Settings` 系统代理。HTTPS 依次取 `https=`、裸地址，仅有 `http=` 时直连。`ProxyServer` 或 `https=` 为空、仅能回退到 `socks*` 时均报错。代理请求经 `node:http` `CONNECT` + `node:tls` 证书与 SNI 校验建立零依赖隧道，失败不静默直连，代理 407 不触发凭据回退；原始异常、响应、代理地址和路径不进入快照或错误日志，`/sidebar status` 仅输出固定脱敏代理来源。这些厂商端点未公开保证稳定。测试和截图必须隔离 home、agent、XDG、APPDATA/LOCALAPPDATA、`NO_PROXY=*` 及提供商路径/密钥环境变量，注入拒绝未知 URL 的 fetch，仅用合成凭据。
 - **SEC-4** git 命令有超时，同一时刻最多一个进程，会话关闭时中止正在运行的进程。
 - **SEC-6 OpenCode Go**：来源顺序为 Pi 的 `opencode-go`/`opencode`、`OPENCODE_API_KEY`、本地 SQLite、legacy auth。SQLite 只读并启用 `query_only`，查询限定 `WHERE integration_id IN ('opencode-go', 'opencode') AND active = 1`，每个 integration 按更新时间/id 倒序只选首条，先尝试 `opencode-go`，过期或 HTTP 401 再尝试 `opencode`，不读取非活动账号。`PRAGMA busy_timeout = 0` 遇锁立即失败，不在 TUI 线程等待解锁；保留错误状态与 legacy 回退，句柄总在 finally 关闭，模块不可用则降级。支持原生密钥与 OAuth，拒绝命令密钥、外部凭据及非官方服务器元数据；旧 Console 地址仅映射到固定官方端点。
 - **ERR-1** 每个处理器各自 try/catch；上下文、用量、存储、成分、工具各自独立读取，一处出错不影响其他。
@@ -405,11 +405,11 @@ errors   none
 
 隐藏或停用时第一行写明原因，例如 `· hidden (main would be 60 < 64 even at width 28)`、`· inactive (sidebar needs fullscreen mode)`、`· failed (layoutRoot shape changed; sidebar off, main window untouched)`。
 
-### 6.8 订阅配额：两种口径与窄屏换行
+### 6.8 订阅配额：细线轨道、两种口径与窄屏排版
 
-![配额面板：36 列已用、36 列剩余、28 列重置时间换行](./preview/sidebar-quota-mocha.png)
+![配额面板：36 列已用、36 列剩余、28 列紧凑排版](./preview/sidebar-quota-mocha.png)
 
-三个画面来自同一个真实 Pi 会话，依次执行 `quota on`、`quota percent left`、`quota percent used` 并缩到 96 列。临时 agent 目录写入四个合成登录，Gemini 留空；Pi 导入前安装的 fetch 仅返回四个固定配额端点的合成响应，其余 URL 一律拒绝。此图验证真实布局、适配器和渲染，不使用真实凭据或在线厂商 API。28 列的 PREMIUM 重置时间换行，`100% used` 完整保留。
+三个画面来自同一个真实 Pi 会话，依次执行 `quota on`、`quota percent left`、`quota percent used` 并缩到 96 列。临时 agent 目录写入四个合成登录，Gemini 留空并自动隐藏；Pi 导入前安装的 fetch 仅返回四个固定配额端点的合成响应，其余 URL 一律拒绝，`NO_PROXY=*` 确保不读取系统代理。标题以 `QUOTA · used/left` 声明口径，细线轨道在 28 列下仍能保留完整百分比。
 
 ## 7. 风险与验证
 
