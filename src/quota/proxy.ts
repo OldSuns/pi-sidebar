@@ -112,20 +112,22 @@ export function windowsProxy(output: string, target: URL): URL | "direct" | "byp
 function parseWindowsProxy(output: string, target: URL): ParsedProxy | "direct" | "bypass" {
   const enabledLine = /^[ \t]*ProxyEnable\b(.*)$/im.exec(output)?.[1];
   if (enabledLine === undefined) return "direct";
-  const enabled = /^[ \t]+REG_DWORD[ \t]+(\S+)[ \t]*$/i.exec(enabledLine)?.[1];
-  if (!enabled) throw failure();
-  const flag = Number(enabled);
+  const flag = Number(/^[ \t]+REG_DWORD[ \t]+(0x[\da-f]+|\d+)[ \t]*$/i.exec(enabledLine)?.[1]);
+  if (!Number.isInteger(flag) || flag > 0xffffffff) throw failure();
   if (flag === 0) return "direct";
-  if (flag !== 1) throw failure();
   if (matchesProxyOverride(target, /^[ \t]*ProxyOverride[ \t]+REG_SZ[ \t]+(.*)$/im.exec(output)?.[1])) return "bypass";
+  const server = /^[ \t]*ProxyServer[ \t]+REG_SZ[ \t]+(.*)$/im.exec(output)?.[1] ?? "";
   const routes = new Map<string, string>();
-  for (const part of /^[ \t]*ProxyServer[ \t]+REG_SZ[ \t]+(.*)$/im.exec(output)?.[1]?.split(";") ?? []) {
-    const route = /^\s*([a-z]+)\s*=\s*(.*)$/i.exec(part);
-    if (route) routes.set(route[1].toLowerCase(), route[2].trim());
-    else if (part.trim()) routes.set("", part.trim());
+  // WinINet accepts space- or semicolon-separated entries. Only a bare address is a default.
+  // Keep an empty "https=" distinct from the next protocol entry.
+  const entry = /([a-z][\w+.-]*)\s*=\s*((?![\w+.-]+\s*=)[^;\s]+)?|([^;\s]+)/gi;
+  for (const [, protocol, address, bare] of server.matchAll(entry)) {
+    routes.set(protocol?.toLowerCase() ?? "", address ?? bare ?? "");
   }
-  // "https=" selects the destination protocol; a bare proxy still speaks HTTP.
-  return parseProxy(routes.get("https") ?? routes.get("http") ?? routes.get("") ?? "");
+  const route = routes.get("https") ?? routes.get("");
+  if (route !== undefined) return parseProxy(route);
+  if (!routes.size || [...routes.keys()].some((key) => key.startsWith("socks"))) throw failure();
+  return "direct";
 }
 
 function readRegistry(runtime: ProxyRuntime, signal?: AbortSignal): Promise<string> {
@@ -200,7 +202,7 @@ async function tunnel({ url: proxy, basicAuth }: ParsedProxy, target: URL, reque
   const [response, socket, head] = await connected;
   try {
     signal.throwIfAborted();
-    if (response.statusCode !== 200 || head.length) throw failure();
+    if (!(response.statusCode >= 200 && response.statusCode < 300) || head.length) throw failure();
     const tls = addAbortSignal(signal, connect({ socket, servername: target.hostname, rejectUnauthorized: true, ca }));
     await once(tls, "secureConnect");
     signal.throwIfAborted();

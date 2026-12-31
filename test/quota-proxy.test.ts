@@ -40,18 +40,24 @@ async function listen(t: TestContext, server: Server): Promise<string> {
 test("Windows registry routing and ProxyOverride rules", () => {
   assert.equal(windowsProxy("ProxyEnable REG_DWORD 0x0", target), "direct");
   assert.equal(windowsProxy("", target), "direct");
+  assert.equal(String(windowsProxy(registry("proxy:8080").replace("0x1", "0x2"), target)), "http://proxy:8080/");
   for (const [server, expected] of [
     ["127.0.0.1:7890", "http://127.0.0.1:7890/"],
+    ["http=proxy:8080", "direct"],
+    ["http=other:80 proxy:8080", "http://proxy:8080/"],
+    ["http=other:80 https=secure:8080", "http://secure:8080/"],
     ["http=other:80;HTTPS=[::1]:7890;socks=ignored:1234", "http://[::1]:7890/"],
     ["https=https://secure:8080;http=fallback:80", "https://secure:8080/"],
-    ["http=127.0.0.1:7890;socks=ignored:1234", "http://127.0.0.1:7890/"],
   ]) {
     assert.equal(String(windowsProxy(registry(server).replace("0x1", "1"), target)), expected);
   }
-  for (const bad of ["", "socks=only:1234", "proxy:not-a-port", "socks5://proxy:1080", "http://u%0D%0A:p@127.0.0.1:7890"]) {
-    assert.throws(() => windowsProxy(registry(bad), target));
+  for (const bad of [
+    "", "https=", "https=;proxy:8080", "https= http=other:80", "http=127.0.0.1:7890;socks=ignored:1234", "socks=only:1234",
+    "socks5=127.0.0.1:1080", "proxy:not-a-port", "socks5://proxy:1080", "http://u%0D%0A:p@127.0.0.1:7890",
+  ]) {
+    assert.throws(() => windowsProxy(registry(bad), target), { message: "Quota request failed" });
   }
-  for (const badEnable of ["ProxyEnable    REG_SZ    1", "ProxyEnable    REG_DWORD"]) {
+  for (const badEnable of ["ProxyEnable    REG_SZ    1", "ProxyEnable    REG_DWORD", "ProxyEnable REG_DWORD 0x100000000"]) {
     assert.throws(() => windowsProxy(`${badEnable}\r\n    ProxyServer    REG_SZ    127.0.0.1:7890`, target));
   }
   assert.equal(windowsProxy(registry("proxy:8080", "<local>;api.*.com"), target), "bypass");
@@ -194,11 +200,12 @@ test("CONNECT tunnel isolates credentials, decompresses gzip, bounds bytes, pres
     assert.equal(data, "payload");
     res.writeHead(200, { "Content-Length": "2" }).end("ok");
   });
+  let connectStatus = "200 Connection Established";
   proxy.on("connect", (req, socket) => {
     assert.equal(req.url, "localhost:443");
     assert.equal(req.headers.authorization, undefined);
     assert.equal(req.headers["proxy-authorization"], "Basic " + Buffer.from("user:p@ss").toString("base64"));
-    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    socket.write("HTTP/1.1 " + connectStatus + "\r\n\r\n");
     origin.emit("connection", socket);
   });
   const runtime = { platform: "win32", env: { ALL_PROXY: `http://user:p%40ss@${address}` }, baseFetch: unexpected, execFile: unexpected } as const;
@@ -211,6 +218,7 @@ test("CONNECT tunnel isolates credentials, decompresses gzip, bounds bytes, pres
   await assert.rejects(fetchImpl("https://localhost/redirect", { signal }), { message: "Quota request failed" });
   assert.equal((await fetchImpl("https://localhost/empty", { signal })).body, null);
 
+  connectStatus = "201 Created"; // RFC 9110 §9.3.6: any 2xx establishes the tunnel.
   const gzRes = await fetchImpl("https://localhost/gzip-ok", { signal });
   assert.equal(gzRes.headers.get("content-encoding"), null);
   assert.equal(gzRes.headers.get("content-length"), null);

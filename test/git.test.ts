@@ -163,8 +163,11 @@ const gitConfigFile = join(gitTemp, "gitconfig");
 writeFileSync(gitConfigFile, "", "utf8");
 const gitEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  XDG_CONFIG_HOME: gitTemp,
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: gitConfigFile,
+  LC_ALL: "C", // classify() matches Git's English diagnostics.
 };
 const hasGit = spawnSync("git", ["--version"], { env: gitEnv }).status === 0;
 const repo = mkdtempSync(join(tmpdir(), "pi-sidebar-git-"));

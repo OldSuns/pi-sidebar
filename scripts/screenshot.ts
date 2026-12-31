@@ -97,6 +97,7 @@ Object.assign(process.env, {
   PI_TELEMETRY: "0",
   PI_HYPERLINKS: "0",
   COLORTERM: "truecolor",
+  GIT_ATTR_NOSYSTEM: "1",
   GIT_CONFIG_NOSYSTEM: "1",
   NO_PROXY: "*",
 });
