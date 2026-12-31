@@ -71,6 +71,19 @@ const work = mkdtempSync(join(tmpdir(), "pi-sidebar-shots-"));
 const home = join(work, "home");
 const agentDir = join(home, ".pi", "agent");
 const project = join(home, "projects", "pi-sidebar");
+// Sanitize process.env in place before Pi loads so OS-level homedir() reflects the temp home and
+// ambient API keys, proxy vars, and external GIT_DIR/GIT_INDEX_FILE never leak (SEC-3a).
+const KEEP_ENV = new Set([
+  "PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "OS",
+  "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+  "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+  "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+  "CHROME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+  "PI_NODE_MODULES", "NODE_TEST_CONTEXT",
+]);
+for (const key of Object.keys(process.env)) {
+  if (!KEEP_ENV.has(key.toUpperCase())) delete process.env[key];
+}
 Object.assign(process.env, {
   HOME: home,
   USERPROFILE: home,
@@ -85,11 +98,10 @@ Object.assign(process.env, {
   PI_HYPERLINKS: "0",
   COLORTERM: "truecolor",
   GIT_CONFIG_NOSYSTEM: "1",
+  NO_PROXY: "*",
 });
-delete process.env.PI_SIDEBAR_CONFIG;
-for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_DB", "OPENCODE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID"]) {
-  delete process.env[name];
-}
+if (process.env.NO_PROXY !== "*") throw new Error("screenshots: failed to isolate NO_PROXY");
+if (resolve(homedir()) !== resolve(home)) throw new Error("screenshots: failed to isolate homedir");
 const browserEnv = { ...process.env };
 
 /** Installed before Pi loads: only the quota shot can receive synthetic HTTP responses (SEC-3a). */
@@ -805,17 +817,19 @@ try {
     quotaFixtures = true;
     await enter("/sidebar quota on");
     const used = await run("quota width 36 used", () => until("synthetic quota", (lines) =>
-      has("100% used")(lines) && has("no auth: Gemini")(lines) && has("OpenCode Go")(lines) && has("61% used")(lines) && quotaRequests.size === 4));
+      has("QUOTA · used")(lines) && has("100%")(lines) && has("OpenCode Go")(lines) && has("61%")(lines) && !has("no auth")(lines) && quotaRequests.size === 4));
     if (quotaRequests.size !== 4) throw new Error(`expected four synthetic quota endpoints, got ${quotaRequests.size}`);
     await enter("/sidebar quota percent left");
-    const left = await run("quota width 36 left", () => until("remaining quota", (lines) => has("58% left")(lines) && has("0% left")(lines)));
+    const left = await run("quota width 36 left", () => until("remaining quota", (lines) =>
+      has("QUOTA · left")(lines) && has("58%")(lines) && has("0%")(lines)));
     await enter("/sidebar quota percent used");
     terminal.resize(NARROW_COLUMNS);
-    const wrapped = await run("quota width 28 wrapped reset", () => until("wrapped quota", (lines) => has("100% used")(lines) && has("resets in 20d23h")(lines) && has("no auth: Gemini")(lines)));
+    const compact = await run("quota width 28 used", () => until("compact quota", (lines) =>
+      has("QUOTA · used")(lines) && has("premium")(lines) && has("100%")(lines) && !has("no auth")(lines)));
     save("sidebar-quota", [
       { ...sidebar(used, COLUMNS), caption: "width 36 · used" },
       { ...sidebar(left, COLUMNS), caption: "width 36 · left" },
-      { lines: wrapped, from: NARROW_COLUMNS - 28, width: 28, look, caption: "width 28 · used (wrapped reset)" },
+      { lines: compact, from: NARROW_COLUMNS - 28, width: 28, look, caption: "width 28 · used" },
     ]);
     await enter("/sidebar quota off");
     quotaFixtures = false;

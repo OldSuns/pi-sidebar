@@ -44,6 +44,8 @@ export interface Glyphs {
   readonly behind: string;
   readonly edge: string;
   readonly bar: BarGlyphs;
+  /** Slim line track for QUOTA windows, distinct from the solid CONTEXT bar (R-5). */
+  readonly quotaBar: BarGlyphs;
   readonly box: BoxGlyphs;
   /** Cells of the context breakdown bar, one glyph per part. */
   readonly parts: Readonly<Record<PartName, string>>;
@@ -76,6 +78,7 @@ const UNICODE: Glyphs = {
   edge: "│",
   // With colour the track is a solid band in a dark tint of the CONTEXT colour.
   bar: { full: "█", partials: ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"], track: "█", threshold: "┊" },
+  quotaBar: { full: "━", partials: [""], track: "─", threshold: "┊" },
   box: { topLeft: "╭", topRight: "╮", bottomLeft: "╰", bottomRight: "╯", horizontal: "─", vertical: "│" },
   // Colour tells the parts apart. Terminals draw "█" over the whole cell, so stacked marks would merge
   // into one column; "■" leaves a gap above and below.
@@ -87,6 +90,7 @@ const UNICODE: Glyphs = {
 const UNICODE_MONO: Glyphs = {
   ...UNICODE,
   bar: { ...UNICODE.bar, track: "░" },
+  quotaBar: { ...UNICODE.quotaBar, track: "·" },
   parts: { system: "█", tools: "▓", messages: "▒", toolResults: "░", summary: "▚", other: "·" },
   // The marks repeat the patterns of the bar.
   partMarks: { system: "█", tools: "▓", messages: "▒", toolResults: "░", summary: "▚", other: "·" },
@@ -116,6 +120,7 @@ const ASCII: Glyphs = {
   behind: "v",
   edge: "|",
   bar: { full: "#", partials: [""], track: ".", threshold: ":" },
+  quotaBar: { full: "#", partials: [""], track: ".", threshold: ":" },
   box: { topLeft: "+", topRight: "+", bottomLeft: "+", bottomRight: "+", horizontal: "-", vertical: "|" },
   parts: { system: "S", tools: "T", messages: "M", toolResults: "R", summary: "U", other: "o" },
   partMarks: { system: "S", tools: "T", messages: "M", toolResults: "R", summary: "U", other: "o" },

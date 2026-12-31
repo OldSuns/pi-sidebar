@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { estimateTokens, type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { registerSidebarCommand } from "./commands.ts";
 import { SidebarController } from "./controller.ts";
+import { createQuotaFetch } from "./quota/proxy.ts";
 
 /**
  * pi-sidebar: a session sidebar beside Pi's fullscreen layout (docs/design/pi-sidebar-design.md).
@@ -10,11 +11,15 @@ import { SidebarController } from "./controller.ts";
  * returns a result, so none of them changes what Pi does.
  */
 export default function piSidebar(pi: ExtensionAPI): void {
+  const runtime = { env: process.env, platform: process.platform };
   const sidebar = new SidebarController(pi, {
     // PI_SIDEBAR_CONFIG points the settings elsewhere, e.g. to keep test runs away from the real file.
     configFile: process.env.PI_SIDEBAR_CONFIG || join(getAgentDir(), "pi-sidebar.json"),
     estimateTokens: (message) => estimateTokens(message as Parameters<typeof estimateTokens>[0]),
-    quotaRuntime: { home: homedir(), agentDir: getAgentDir(), env: process.env, platform: process.platform, fetchImpl: globalThis.fetch },
+    quotaRuntime: {
+      home: homedir(), agentDir: getAgentDir(), ...runtime,
+      fetchImpl: createQuotaFetch({ ...runtime, baseFetch: globalThis.fetch }),
+    },
   });
 
   pi.on("session_start", (_event, ctx) => sidebar.start(ctx));
